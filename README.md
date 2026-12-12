@@ -209,3 +209,16 @@ Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
 - `firewall-rules.csv` 只取规则级摘要，不展开到端口（和你原来的 538 条摘要口径一致）。
 - 过滤后的 PowerShell 环境下 `Get-WinEvent` 可能受限，`events-error-24h.csv` 会为空。
 - 全量档的递归项有文件数上限（fast 1200 / full 8000），超出部分不采，MANIFEST 里会体现。
+
+### 目录统计的时间预算（重要）
+
+`program-files-tree.csv` 和 `appdata-folders.csv` 需要递归数文件和累加体积。实测在 Windows Server 上装了全套 SDK 的环境里，`Get-ChildItem -Recurse` 统计单个 `Amazon` 目录就要一分钟以上，整项 227 秒，直接把 fast 档从 45 秒拖到 245 秒。
+
+现在的做法：
+
+- 用 `DirectoryInfo.EnumerateFiles` 代替 `Get-ChildItem`，长度直接来自目录枚举元数据，不逐文件 stat；
+- fast 档给这一项 15 秒总预算，full 档 40 秒；
+- 预算按剩余目录数**公平切分**，单个目录最多 5000 个文件，避免一个超大目录吃光配额、后面全部标 `skipped`；
+- 没数完的目录在 `Truncated` 列标 `yes`，完全没轮到的标 `skipped`。**这是「没数完」的诚实标记，不是错误**。
+
+机房那台机器的 `Program Files` 目录规模和文件数量远小于装了全套 SDK 的 CI 机器，正常不会触发截断。看到 `yes` 说明该目录特别大，需要的话扫一次 full 档补全。

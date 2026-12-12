@@ -61,7 +61,8 @@ function Get-InstalledProgramRows {
 function Get-TreeStats {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [datetime]$Deadline = [datetime]::MaxValue
+        [datetime]$Deadline = [datetime]::MaxValue,
+        [int]$MaxFiles = 0
     )
     $files = 0
     $bytes = [int64]0
@@ -82,6 +83,7 @@ function Get-TreeStats {
                     $bytes += $fi.Length
                 } catch { }
                 $ops += 1
+                if ($MaxFiles -gt 0 -and $files -ge $MaxFiles) { $truncated = $true; break }
                 if ($ops -ge 2000) {
                     $ops = 0
                     if ([datetime]::UtcNow -gt $Deadline) { $truncated = $true; break }
@@ -116,8 +118,11 @@ function Get-ProgramFilesTreeRows {
     foreach ($root in $roots) {
         $dirs = @()
         try { $dirs = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue } catch { }
+        $idx = 0
         foreach ($d in $dirs) {
-            if ([datetime]::UtcNow -gt $deadline) {
+            $idx++
+            $now = [datetime]::UtcNow
+            if ($now -gt $deadline) {
                 [void]$rows.Add([PSCustomObject]@{
                     Root      = $root
                     Name      = $d.Name
@@ -128,7 +133,14 @@ function Get-ProgramFilesTreeRows {
                 })
                 continue
             }
-            $st = Get-TreeStats -Path $d.FullName -Deadline $deadline
+            # 按剩余目录数公平切分剩余预算，避免单个超大目录吃光全部配额，
+            # 导致后面的目录连名字都统计不到（实测 Amazon 一个目录 22963 文件）
+            $remainDirs = [math]::Max(1, $dirs.Count - $idx + 1)
+            $share = ($deadline - $now).TotalSeconds / $remainDirs
+            if ($share -lt 0.3) { $share = 0.3 }
+            $dirDeadline = $now.AddSeconds($share)
+            if ($dirDeadline -gt $deadline) { $dirDeadline = $deadline }
+            $st = Get-TreeStats -Path $d.FullName -Deadline $dirDeadline -MaxFiles 5000
             [void]$rows.Add([PSCustomObject]@{
                 Root      = $root
                 Name      = $d.Name
@@ -157,8 +169,11 @@ function Get-AppDataFolderRows {
         if (-not $b.Path -or -not (Test-Path -LiteralPath $b.Path)) { continue }
         $dirs = @()
         try { $dirs = Get-ChildItem -LiteralPath $b.Path -Directory -Force -ErrorAction SilentlyContinue } catch { }
+        $idx = 0
         foreach ($d in $dirs) {
-            if ([datetime]::UtcNow -gt $deadline) {
+            $idx++
+            $now = [datetime]::UtcNow
+            if ($now -gt $deadline) {
                 [void]$rows.Add([PSCustomObject]@{
                     Scope     = $b.Scope
                     Name      = $d.Name
@@ -169,7 +184,12 @@ function Get-AppDataFolderRows {
                 })
                 continue
             }
-            $st = Get-TreeStats -Path $d.FullName -Deadline $deadline
+            $remainDirs = [math]::Max(1, $dirs.Count - $idx + 1)
+            $share = ($deadline - $now).TotalSeconds / $remainDirs
+            if ($share -lt 0.3) { $share = 0.3 }
+            $dirDeadline = $now.AddSeconds($share)
+            if ($dirDeadline -gt $deadline) { $dirDeadline = $deadline }
+            $st = Get-TreeStats -Path $d.FullName -Deadline $dirDeadline -MaxFiles 5000
             [void]$rows.Add([PSCustomObject]@{
                 Scope     = $b.Scope
                 Name      = $d.Name
