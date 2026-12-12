@@ -120,7 +120,6 @@ function Get-NicDriverRows {
 function Get-QosPolicyText {
     $out = New-Object System.Collections.ArrayList
     try {
-        $r = & netsh.exe wlan show settings 2>&1
         [void]$out.Add('==== netsh int tcp show global ====')
         $t = & netsh.exe int tcp show global 2>&1
         foreach ($l in $t) { [void]$out.Add([string]$l) }

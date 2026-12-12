@@ -587,13 +587,30 @@ function Get-RdpConfigText {
 
 function Get-WinRmConfigText {
     $out = New-Object System.Collections.ArrayList
-    try {
-        $r = & winrm.exe enumerate winrm/config 2>&1
-        foreach ($l in $r) { [void]$out.Add([string]$l) }
+    # PowerShell 7 下 winrm.exe 不一定在 PATH 里，先用完整路径试，
+    # 不行就走 WSMan 提供程序，两条都失败才算采不到。
+    $done = $false
+    $exe = Join-Path $env:SystemRoot 'System32\winrm.cmd'
+    if (Test-Path -LiteralPath $exe) {
+        try {
+            $r = & $exe enumerate winrm/config 2>&1
+            foreach ($l in $r) { [void]$out.Add([string]$l) }
+            $done = $true
+        }
+        catch { }
     }
-    catch {
-        Add-HarvestError -Stage 'winrm' -Message $_.Exception.Message
-        [void]$out.Add('winrm 查询失败: ' + $_.Exception.Message)
+    if (-not $done) {
+        try {
+            $nodes = Get-ChildItem -Path 'WSMan:\localhost' -Recurse -ErrorAction Stop
+            foreach ($n in $nodes) {
+                [void]$out.Add(('{0} = {1}' -f $n.Name, $n.Value))
+            }
+            $done = $true
+        }
+        catch {
+            Add-HarvestError -Stage 'winrm' -Message ('WinRM 配置读取失败: ' + $_.Exception.Message)
+            [void]$out.Add('WinRM 配置读取失败: ' + $_.Exception.Message)
+        }
     }
     return ($out -join "`r`n")
 }
