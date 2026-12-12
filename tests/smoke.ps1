@@ -44,6 +44,7 @@ function Test-Case {
 . (Join-Path $Root 'lib/Collect-Software.ps1')
 . (Join-Path $Root 'lib/Collect-Config.ps1')
 . (Join-Path $Root 'lib/Upload.ps1')
+. (Join-Path $Root 'lib/Collect-ControlDeep.ps1')
 
 Write-Host ''
 Write-Host 'schoolwjs 采集器 · 冒烟测试' -ForegroundColor Cyan
@@ -229,6 +230,13 @@ Test-Case '目录统计：不存在路径不抛异常' {
 }
 
 # ---------------------------------------------------------------- 汇总
+
+Test-Case '管控关键词：紫域学生端命中' { Test-ControlKeyword -Text 'StudentMain.exe' }
+Test-Case '管控关键词：紫域服务命中' { Test-ControlKeyword -Text 'STUDSRV' }
+Test-Case '管控关键词：希沃命中' { Test-ControlKeyword -Text 'SeewoGuestAgent.exe' }
+Test-Case '管控关键词：TightVNC 命中' { Test-ControlKeyword -Text 'tvnserver.exe' }
+Test-Case '管控关键词：普通进程不命中' { -not (Test-ControlKeyword -Text 'notepad.exe') }
+Test-Case '管控关键词：空值不命中' { -not (Test-ControlKeyword -Text '') }
 
 Write-Host ''
 Write-Host ('通过 {0} / 失败 {1}' -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })

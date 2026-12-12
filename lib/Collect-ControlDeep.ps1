@@ -16,10 +16,26 @@
     避免对方改了进程名就漏掉。
 #>
 
+# 管控/电子教室/远程控制/还原软件的特征名。
+# 名单来自三处：本机已有实测（紫域 Mythware、希沃、TightVNC、OpenSSH），
+# 国内机房常见产品，以及能接管或监控终端的通用远程工具。
+# 宁可多命中几个，也不要让真正在管这台机器的进程漏掉。
 $script:ControlKeywords = @(
-    'Mythware', 'Seewo', 'Easi', 'TightVNC', 'tvnserver',
-    'StudentMain', 'STUDSRV', 'MasterHelper', 'guesttool',
-    'TopDomain', 'LanStar', 'Netop', 'Radmin'
+    # 紫域 / 极域（Mythware，同一家）
+    'Mythware', 'StudentMain', 'STUDSRV', 'MasterHelper', 'TopDomain', '极域',
+    # 希沃
+    'Seewo', 'Easi', 'guesttool',
+    # 远控与电子教室
+    'TightVNC', 'tvnserver', 'NetSupport', 'Veyon', 'iTALC',
+    'LanStar', 'Netop', 'Radmin',
+    # 通用远程控制
+    'TeamViewer', 'AnyDesk', 'SunloginClient', 'ToDesk', '向日葵',
+    # 还原与影子系统
+    'DeepFreeze', 'ShadowDefender', 'Shadow Defender', '冰点',
+    # 这台机器上实测存在的 SSH 通道
+    'sshd',
+    # 国产网络准入/桌面管理
+    'Ruijie', 'H3C', 'Sangfor', '深信服'
 )
 
 function Test-ControlKeyword {
