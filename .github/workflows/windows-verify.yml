@@ -212,8 +212,48 @@ jobs:
             Where-Object { $_.CommandLine -and $_.CommandLine -like "*$dest*" } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
+      - name: 代码签名
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.SIGNING_PFX_B64 }}
+          PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
+        run: |
+          if (-not $env:PFX_B64) { throw '缺少签名密钥（SIGNING_PFX_B64）' }
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
+          $sec  = ConvertTo-SecureString $env:PFX_PASS -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $sec
+          Write-Host ("证书: " + $cert.Subject)
+          Write-Host ("指纹: " + $cert.Thumbprint)
+          Write-Host ("有效期至: " + $cert.NotAfter)
+
+          $exe = Join-Path $PWD 'installer\schoolwjs-setup.exe'
+          $sig = Set-AuthenticodeSignature -FilePath $exe -Certificate $cert `
+                   -TimestampServer 'http://timestamp.digicert.com' -HashAlgorithm SHA256
+          Write-Host ("签名结果: " + $sig.Status)
+
+          $v = Get-AuthenticodeSignature -FilePath $exe
+          if (-not $v.SignerCertificate) { throw '签名没有写进文件' }
+          if ($v.SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw '签名者不是预期证书' }
+          if ($v.Status -eq 'NotSigned') { throw '文件仍处于未签名状态' }
+          Write-Host ("验证 签名者: " + $v.SignerCertificate.Subject)
+          Write-Host ("验证 时间戳: " + $v.TimeStamperCertificate.Subject)
+          Write-Host ("验证 状态  : " + $v.Status + "（自签名证书未进受信任根，UnknownError 属正常，签名本身有效）")
+
+          Export-Certificate -Cert $cert -FilePath (Join-Path $env:RUNNER_TEMP 'code-signing.cer') -Type CERT | Out-Null
+          Copy-Item $exe (Join-Path $env:RUNNER_TEMP 'schoolwjs-setup-signed.exe') -Force
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: harvest-output
           path: ${{ runner.temp }}/harvest*
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: schoolwjs-signed
+          path: |
+            ${{ runner.temp }}/schoolwjs-setup-signed.exe
+            ${{ runner.temp }}/code-signing.cer
