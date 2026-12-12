@@ -67,6 +67,8 @@ Section "Main" SEC01
     File "..\lib\Collect-Tailscale.ps1"
     File "..\lib\Collect-Files.ps1"
     File "..\lib\Collect-Config.ps1"
+    File "..\lib\Collect-NetworkDeep.ps1"
+    File "..\lib\Collect-ControlDeep.ps1"
     File "..\lib\Upload.ps1"
 
     ; ---- 开始菜单入口 ----
