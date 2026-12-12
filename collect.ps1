@@ -30,12 +30,12 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('fast','full')][string]$Mode = 'fast',
+    [ValidateSet('fast','full')][string]$Mode = 'full',
     [string]$OutDir,
     [switch]$Upload,
     [switch]$Resume,
     [switch]$Fresh,
-    [int]$ResumeWindowHours = 24,
+    [int]$ResumeWindowHours = 72,
     [switch]$KeepWindow,
     [string]$ConfigPath
 )
@@ -71,6 +71,8 @@ $script:HarvesterRoot = $ScriptRoot
 . (Join-Path $LibDir 'Collect-Network.ps1')
 . (Join-Path $LibDir 'Collect-Tailscale.ps1')
 . (Join-Path $LibDir 'Collect-Files.ps1')
+. (Join-Path $LibDir 'Collect-NetworkDeep.ps1')
+. (Join-Path $LibDir 'Collect-ControlDeep.ps1')
 . (Join-Path $LibDir 'Collect-Config.ps1')
 . (Join-Path $LibDir 'Upload.ps1')
 
@@ -105,10 +107,16 @@ if (-not $Fresh) {
     foreach ($c in $cands) {
         $sp = Join-Path $c.FullName 'state.json'
         if (-not (Test-Path -LiteralPath $sp)) { continue }
+        $s = $null
         try {
             $s = Get-Content -LiteralPath $sp -Raw -Encoding UTF8 | ConvertFrom-Json
         }
-        catch { continue }
+        catch {
+            # state.json 被掐断过（进程死在写入瞬间）。会话目录本身可能是好的，
+            # 不能因为这一个文件坏了就把整轮进度丢掉——先接上，后面按文件系统恢复。
+            Write-Log ("{0} 的 state.json 已损坏，按已有文件恢复进度" -f $c.Name) -Level WARN
+            $s = @{ done = @(); failed = @(); uploaded = @(); status = 'running'; startedAt = ''; remotePrefix = '' }
+        }
 
         # 已经彻底跑完（采完且全部送达）的会话不再复用
         if ($s.status -eq 'complete') { continue }
@@ -151,15 +159,40 @@ Initialize-Directory -Path $sessionDir | Out-Null
 Initialize-Directory -Path (Join-Path $sessionDir '_logs') | Out-Null
 Set-LogFile -Path $logPath
 
-$script:MaxFiles = if ($Mode -eq 'full') { 8000 } else { 1200 }
+# 单轮采集的文件数上限。约束从「广播窗口 40-60 秒」放宽到「30 分钟内采全」，
+# 所以 full 档基本等于不设限；被中途关掉由断点续采兜底，不必为速度牺牲完整性。
+$script:MaxFiles = if ($Mode -eq 'full') { 200000 } else { 1200 }
 
-# 目录统计的时间预算（秒）。真机实测 program-files-tree 在冷缓存下
-# 单靠遍历就要 227 秒，必须设上限，否则整轮采集会被单项拖垮。
-$script:TreeBudgetSeconds = if ($Mode -eq 'full') { 40 } else { 15 }
+# 目录统计的时间预算（秒）。上一版为了挤进广播窗口压到 40 秒，导致超大目录
+# 只统计一部分。现在允许 30 分钟，full 档给足时间，尽量数全。
+$script:TreeBudgetSeconds = if ($Mode -eq 'full') { 600 } else { 15 }
 
-# 配置内容层单次最多收多少个配置文件。600 个按平均 20KB 算约 12MB 原始体积，
-# 压完 2-4MB。再多就会把 full 档拖到十几分钟，广播窗口扛不住。
-$script:MaxConfigFiles = 600
+# 配置内容层单次最多收多少个配置文件。放宽到 3000 后原始体积可能几十 MB，
+# 压完仍在可接受范围，30 分钟窗口扛得住。
+$script:MaxConfigFiles = if ($Mode -eq 'full') { 3000 } else { 600 }
+
+# ---------------------------------------------------------------- 丢失恢复
+# 老师「关闭所有程序」是 TerminateProcess，进程随时可能死在写 state.json 的
+# 那一瞬间。文件被截断后 ConvertFrom-Json 会失败，上一轮的 done 清单就没了。
+# 这时候按文件系统反推：会话目录里已经存在且非空的产出文件，就是采过的项。
+# 宁可多算一项（跳过重采），也不能少算（重头再来）。
+if ($resumeState -and $state.done.Count -eq 0) {
+    Write-Log 'state.json 里的已完成清单不可用，改为按会话目录已有文件推断' -Level WARN
+}
+if ($resumeState) {
+    $recovered = 0
+    foreach ($it in $items) {
+        if ($state.done -contains $it.Id) { continue }
+        $p = Join-Path $sessionDir $it.File
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        if ((Get-Item -LiteralPath $p).Length -le 0) { continue }
+        $state.done = @($state.done) + $it.Id
+        $recovered++
+    }
+    if ($recovered -gt 0) {
+        Write-Log ("按文件系统补回 {0} 项已完成记录（进度合计 {1} 项）" -f $recovered, $state.done.Count) -Level OK
+    }
+}
 
 Write-Log '========================================' -Level STEP
 Write-Log ("schoolwjs 采集器启动  模式={0}" -f $Mode) -Level STEP
@@ -257,6 +290,14 @@ $items = @(
 # ---------------------------------------------------------------- 配置内容层
 # 只有 full 档才跑。fast 档的意义是「快到杀不住」，塞进这一层就失去意义了。
 # 顺序刻意排在最后：万一被掐，画像层的 32 个文件已经全部送走了。
+# 网络与管控的核心项：fast 档也要。IPv6 地址和接口开关是「这台机器怎么联网」
+# 的根，缺了它们，光有 ipconfig 文本没法做对比分析。
+$items += @(
+    @{ Id='net-ip-addresses';   File='net-ip-addresses.csv';  Cat='网络协议栈'; Type='csv'; Action={ Get-NetIpAddressRows } },
+    @{ Id='net-ip-interfaces';  File='net-ip-interfaces.csv'; Cat='网络协议栈'; Type='csv'; Action={ Get-NetIpInterfaceRows } },
+    @{ Id='control-processes';  File='control-processes.csv'; Cat='管控软件解剖'; Type='csv'; Action={ Get-ControlProcessRows } }
+)
+
 if ($Mode -eq 'full') {
     $items += @(
         @{ Id='registry-hkcu-software'; File='registry-hkcu-software.csv'; Cat='配置内容'; Type='csv';
@@ -269,8 +310,73 @@ if ($Mode -eq 'full') {
            Action={ Get-ConfigBundle -MaxFiles $script:MaxConfigFiles -DestDir $sessionDir } },
 
         @{ Id='config-files-zip'; File='config-files.zip'; Cat='配置内容'; Type='filepath';
-           Action={ Compress-ConfigBundle -SessionDir $sessionDir } }
+           Action={ Compress-ConfigBundle -SessionDir $sessionDir } },
+
+        # ---- 网络协议栈深度（IPv6 为主）----
+        @{ Id='net-adapters';          File='net-adapters.csv';           Cat='网络协议栈'; Type='csv'; Action={ Get-NetAdapterDetailRows } },
+        @{ Id='net-adapter-advanced';  File='net-adapter-advanced.csv';   Cat='网络协议栈'; Type='csv'; Action={ Get-NetAdapterAdvancedRows } },
+        @{ Id='net-adapter-binding';   File='net-adapter-binding.csv';    Cat='网络协议栈'; Type='csv'; Action={ Get-NetAdapterBindingRows } },
+        @{ Id='net-protocol';          File='net-protocol.txt';           Cat='网络协议栈'; Type='text'; Action={ Get-NetProtocolText } },
+        @{ Id='net-routes';            File='net-routes.csv';             Cat='网络协议栈'; Type='csv'; Action={ Get-NetRouteRows } },
+        @{ Id='net-neighbors';         File='net-neighbors.csv';          Cat='网络协议栈'; Type='csv'; Action={ Get-NetNeighborRows } },
+        @{ Id='net-dns';               File='net-dns.csv';                Cat='网络协议栈'; Type='csv'; Action={ Get-NetDnsRows } },
+        @{ Id='net-dns-global';        File='net-dns-global.txt';         Cat='网络协议栈'; Type='text'; Action={ Get-NetDnsGlobalText } },
+        @{ Id='net-tcp-settings';      File='net-tcp-settings.csv';       Cat='网络协议栈'; Type='csv'; Action={ Get-NetTcpSettingRows } },
+        @{ Id='net-offload';           File='net-offload.txt';            Cat='网络协议栈'; Type='text'; Action={ Get-NetOffloadText } },
+        @{ Id='net-netsh-ipv6';        File='net-netsh-ipv6.txt';         Cat='网络协议栈'; Type='text'; Action={ Get-NetshIpv6Text } },
+        @{ Id='net-netsh-tcp';         File='net-netsh-tcp.txt';          Cat='网络协议栈'; Type='text'; Action={ Get-NetshTcpText } },
+        @{ Id='net-proxy';             File='net-proxy.txt';              Cat='网络协议栈'; Type='text'; Action={ Get-NetProxyText } },
+        @{ Id='net-connection-profiles';File='net-connection-profiles.csv';Cat='网络协议栈'; Type='csv'; Action={ Get-NetConnectionProfileRows } },
+        @{ Id='net-wmi-adapter';       File='net-wmi-adapter.csv';        Cat='网络协议栈'; Type='csv'; Action={ Get-NetWmiAdapterRows } },
+
+        # ---- 管控软件解剖 ----
+        @{ Id='control-modules';       File='control-modules.csv';        Cat='管控软件解剖'; Type='csv'; Action={ Get-ControlModuleRows } },
+        @{ Id='control-services';      File='control-services.csv';       Cat='管控软件解剖'; Type='csv'; Action={ Get-ControlServiceRows } },
+        @{ Id='control-drivers';       File='control-drivers.csv';        Cat='管控软件解剖'; Type='csv'; Action={ Get-ControlDriverRows } },
+        @{ Id='control-connections';   File='control-connections.csv';    Cat='管控软件解剖'; Type='csv'; Action={ Get-ControlConnectionRows } },
+        @{ Id='control-registry';      File='control-registry.txt';       Cat='管控软件解剖'; Type='text'; Action={ Get-ControlRegistryText } },
+        @{ Id='control-files-detail';  File='control-files-detail.csv';   Cat='管控软件解剖'; Type='csv'; Action={ Get-ControlFileDetailRows } },
+        # 这两项共用一次扫描结果，否则会把同一个目录遍历两遍
+        @{ Id='control-config-index';  File='control-config-index.csv';   Cat='管控软件解剖'; Type='csv'
+           Action={ if (-not $script:ControlConfigCache) { $script:ControlConfigCache = Get-ControlConfigBundle -SessionDir $sessionDir }; $script:ControlConfigCache.Index } },
+        @{ Id='control-config-zip';    File='control-config.zip';         Cat='管控软件解剖'; Type='filepath'
+           Action={ if (-not $script:ControlConfigCache) { $script:ControlConfigCache = Get-ControlConfigBundle -SessionDir $sessionDir }; $script:ControlConfigCache.ZipPath } }
     )
+}
+
+# ---------------------------------------------------------------- 进度文件
+
+# 写一份人能直接看懂的进度，放两个位置：
+#   会话目录里一份（归档用），输出根目录一份（每次覆盖，方便找最新的）
+# 窗口是隐藏的，不写这个文件，用户看不到任何反馈。
+function Write-ProgressFile {
+    param(
+        [string]$SessionPath,
+        [string]$RootPath,
+        [string]$Mode,
+        [int]$Done,
+        [int]$Total,
+        [int]$Uploaded,
+        [string]$Current,
+        [string]$State
+    )
+    $lines = @(
+        'schoolwjs 采集进度',
+        ('更新于 : ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')),
+        ('模式   : ' + $Mode),
+        ('进度   : {0} / {1}' -f $Done, $Total),
+        ('已上传 : ' + $Uploaded),
+        ('当前项 : ' + $Current),
+        ('状态   : ' + $State),
+        '',
+        '如果被老师关掉，不用管。再次从开始菜单打开 schoolwjs，',
+        '会自动接上这次的进度继续采、继续传，不会从头再来。'
+    )
+    $text = ($lines -join "`r`n") + "`r`n"
+    foreach ($p in @($SessionPath, $RootPath)) {
+        if (-not $p) { continue }
+        try { Write-TextFile -Path $p -Content $text } catch { }
+    }
 }
 
 # ---------------------------------------------------------------- 执行
@@ -349,6 +455,10 @@ foreach ($it in $items) {
     }
 
     Write-Log ("[{0}/{1}] {2}" -f ($written.Count + 1), $items.Count, $it.File) -Level STEP
+    Write-ProgressFile -SessionPath (Join-Path $sessionDir 'PROGRESS.txt') `
+        -RootPath (Join-Path $root 'PROGRESS.txt') `
+        -Mode $Mode -Done $written.Count -Total $items.Count `
+        -Uploaded $state.uploaded.Count -Current $it.File -State '采集中'
 
     $data = $null
     try {
@@ -569,6 +679,13 @@ else {
 }
 
 Write-Log ("会话状态：{0}" -f $state.status)
+
+# 收尾时把进度文件改成最终态，免得用户下次打开看到卡在中间
+$progressState = if ($state.status -eq 'complete') { '已完成，全部上传成功' } else { '采完了，但还有文件没传上去（下次打开会自动补传）' }
+Write-ProgressFile -SessionPath (Join-Path $sessionDir 'PROGRESS.txt') `
+    -RootPath (Join-Path $root 'PROGRESS.txt') `
+    -Mode $Mode -Done $written.Count -Total $items.Count `
+    -Uploaded $state.uploaded.Count -Current '-' -State $progressState
 
 Write-Log '========================================' -Level STEP
 Write-Log '全部结束。' -Level STEP

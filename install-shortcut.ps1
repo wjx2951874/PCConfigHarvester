@@ -21,13 +21,13 @@ if (-not (Test-Path -LiteralPath $ps1)) {
 $entries = @(
     @{
         Name = $lnkName
-        Args = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Mode fast -Upload' -f $ps1
-        Desc = 'schoolwjs 机房环境采集（静默，广播中可用）'
+        Args = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Mode full -Upload' -f $ps1
+        Desc = 'schoolwjs 机房环境采集（全量，打开即采，可断点续采）'
     },
     @{
-        Name = "$lnkName-full"
-        Args = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Mode full -Upload -Resume' -f $ps1
-        Desc = 'schoolwjs 机房环境采集（全量，耗时较长）'
+        Name = "$lnkName-fast"
+        Args = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Mode fast -Upload' -f $ps1
+        Desc = 'schoolwjs 机房环境采集（快速档，只采核心项）'
     }
 )
 
@@ -51,7 +51,10 @@ foreach ($e in $entries) {
 }
 
 Write-Host ''
-Write-Host '安装完成。广播中启动方法：' -ForegroundColor Cyan
+Write-Host '安装完成。启动方法：' -ForegroundColor Cyan
 Write-Host '  按 Win 键  ->  直接敲 schoolwjs  ->  回车'
+Write-Host ''
+Write-Host '打开后立即开始采集并上传，不需要再点任何东西。' -ForegroundColor Gray
+Write-Host '中途被关掉的话，下次打开会自动接着上次的进度继续。' -ForegroundColor Gray
 Write-Host ''
 Write-Host '注意：C 盘开机还原后快捷方式会丢失，上机后重跑一次本脚本即可（双击即可，不需要管理员）。'

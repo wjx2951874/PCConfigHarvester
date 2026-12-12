@@ -140,7 +140,7 @@ function Get-ProgramFilesTreeRows {
             if ($share -lt 0.3) { $share = 0.3 }
             $dirDeadline = $now.AddSeconds($share)
             if ($dirDeadline -gt $deadline) { $dirDeadline = $deadline }
-            $st = Get-TreeStats -Path $d.FullName -Deadline $dirDeadline -MaxFiles 5000
+            $st = Get-TreeStats -Path $d.FullName -Deadline $dirDeadline -MaxFiles 50000
             [void]$rows.Add([PSCustomObject]@{
                 Root      = $root
                 Name      = $d.Name
@@ -189,7 +189,7 @@ function Get-AppDataFolderRows {
             if ($share -lt 0.3) { $share = 0.3 }
             $dirDeadline = $now.AddSeconds($share)
             if ($dirDeadline -gt $deadline) { $dirDeadline = $deadline }
-            $st = Get-TreeStats -Path $d.FullName -Deadline $dirDeadline -MaxFiles 5000
+            $st = Get-TreeStats -Path $d.FullName -Deadline $dirDeadline -MaxFiles 50000
             [void]$rows.Add([PSCustomObject]@{
                 Scope     = $b.Scope
                 Name      = $d.Name

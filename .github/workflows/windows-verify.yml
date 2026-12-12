@@ -134,14 +134,19 @@ jobs:
           if (-not (Test-Path -LiteralPath $tmp)) { throw '临时文件创建失败' }
           Write-Host 'COS 相关函数在 Windows 上可正常加载与调用'
 
-      - name: 配置层 full 档
+      - name: 配置层 full 档（含总耗时）
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'harvest_full'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
           pwsh -NoProfile -ExecutionPolicy Bypass -File ./collect.ps1 -Mode full -Fresh -OutDir $out
+          $sw.Stop()
           $dir = Get-ChildItem $out -Directory -Filter 'data_*' | Select-Object -First 1
           if (-not $dir) { throw "full 档没有产出" }
           $d = $dir.FullName
+          $mins = [math]::Round($sw.Elapsed.TotalMinutes, 2)
+          Write-Host ("full 档总耗时：{0} 秒（{1} 分钟）" -f [int]$sw.Elapsed.TotalSeconds, $mins)
+          if ($mins -gt 30) { Write-Host "::warning::full 档超过 30 分钟，与目标不符" }
           foreach ($n in @('registry-hkcu-software.csv','registry-hklm-software.csv','config-files-index.csv')) {
             $p = Join-Path $d $n
             if (Test-Path $p) {
@@ -155,6 +160,18 @@ jobs:
           if (Test-Path $zip) { Write-Host ("config-files.zip: " + (Get-Item $zip).Length + " 字节") }
           Write-Host "`n--- 注册表样本（前 6 行）---"
           Get-Content (Join-Path $d 'registry-hkcu-software.csv') -TotalCount 6 -Encoding UTF8 | Write-Host
+
+      - name: 断点续采端到端实测
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./tests/resume-test.ps1
+
+      - name: 进度文件抽样
+        shell: pwsh
+        run: |
+          $dir = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'harvest_full') -Directory -Filter 'data_*' | Select-Object -First 1
+          $p = Join-Path $dir.FullName 'PROGRESS.txt'
+          if (Test-Path $p) { Get-Content $p -Encoding UTF8 | Write-Host } else { Write-Host 'PROGRESS.txt 未生成' }
 
       - uses: actions/upload-artifact@v4
         if: always()

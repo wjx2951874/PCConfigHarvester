@@ -76,14 +76,14 @@ Section "Main" SEC01
     CreateDirectory "$SMPROGRAMS"
     CreateShortCut "$SMPROGRAMS\schoolwjs.lnk" \
         "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" \
-        '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\collect.ps1" -Mode fast -Upload' \
+        '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\collect.ps1" -Mode full -Upload' \
         "$INSTDIR\collect.ps1" 0 SW_SHOWMINIMIZED \
         "" "" ""
 
     ; 桌面也放一个，机房外顺手
     CreateShortCut "$DESKTOP\schoolwjs.lnk" \
         "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" \
-        '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\collect.ps1" -Mode fast -Upload' \
+        '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\collect.ps1" -Mode full -Upload' \
         "$INSTDIR\collect.ps1" 0 SW_SHOWMINIMIZED \
         "" "" ""
 
@@ -109,5 +109,5 @@ SectionEnd
 Function .onInstSuccess
     ; 装完立刻开跑。用户要求"打开之后必须自动开始，绝对不能让我点一下再开始"。
     ; 这里用 nsExec 的异步形式，不阻塞安装程序退出。
-    Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\collect.ps1" -Mode fast -Upload'
+    Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\collect.ps1" -Mode full -Upload'
 FunctionEnd
