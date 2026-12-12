@@ -73,6 +73,8 @@ $script:HarvesterRoot = $ScriptRoot
 . (Join-Path $LibDir 'Collect-Files.ps1')
 . (Join-Path $LibDir 'Collect-NetworkDeep.ps1')
 . (Join-Path $LibDir 'Collect-ControlDeep.ps1')
+. (Join-Path $LibDir 'Collect-SystemDeep.ps1')
+. (Join-Path $LibDir 'Collect-NetworkMore.ps1')
 . (Join-Path $LibDir 'Collect-Config.ps1')
 . (Join-Path $LibDir 'Upload.ps1')
 
@@ -270,8 +272,60 @@ if ($Mode -eq 'full') {
         @{ Id='control-config-index';  File='control-config-index.csv';   Cat='管控软件解剖'; Type='csv'
            Action={ if (-not $script:ControlConfigCache) { $script:ControlConfigCache = Get-ControlConfigBundle -SessionDir $sessionDir }; $script:ControlConfigCache.Index } },
         @{ Id='control-config-zip';    File='control-config.zip';         Cat='管控软件解剖'; Type='filepath'
-           Action={ if (-not $script:ControlConfigCache) { $script:ControlConfigCache = Get-ControlConfigBundle -SessionDir $sessionDir }; $script:ControlConfigCache.ZipPath } }
+           Action={ if (-not $script:ControlConfigCache) { $script:ControlConfigCache = Get-ControlConfigBundle -SessionDir $sessionDir }; $script:ControlConfigCache.ZipPath } },
+
+        # ---- 身份与授权：换台机器就不同的东西 ----
+        @{ Id='win-product-key';   File='win-product-key.txt';   Cat='系统深度'; Type='text'; Action={ Get-WindowsProductKeyText } },
+        @{ Id='disk-volumes';      File='disk-volumes.csv';      Cat='系统深度'; Type='csv';  Action={ Get-DiskVolumeRows } },
+        @{ Id='bitlocker';         File='bitlocker.csv';         Cat='系统深度'; Type='csv';  Action={ Get-BitLockerRows } },
+        @{ Id='tpm-info';          File='tpm-info.txt';          Cat='系统深度'; Type='text'; Action={ Get-TpmInfoText } },
+        @{ Id='bcd-config';        File='bcd-config.txt';        Cat='系统深度'; Type='text'; Action={ Get-BcdConfigText } },
+        @{ Id='bios-board';        File='bios-board.csv';        Cat='系统深度'; Type='csv';  Action={ Get-BiosBoardRows } },
+        @{ Id='root-certs';        File='root-certs.csv';        Cat='系统深度'; Type='csv';  Action={ Get-RootCertRows } },
+        @{ Id='local-groups';      File='local-groups.csv';      Cat='系统深度'; Type='csv';  Action={ Get-LocalGroupRows } },
+
+        # ---- 外设与显示 ----
+        @{ Id='printers';          File='printers.csv';          Cat='系统深度'; Type='csv';  Action={ Get-PrinterRows } },
+        @{ Id='mapped-drives';     File='mapped-drives.csv';     Cat='系统深度'; Type='csv';  Action={ Get-MappedDriveRows } },
+        @{ Id='usb-history';       File='usb-history.csv';       Cat='系统深度'; Type='csv';  Action={ Get-UsbHistoryRows } },
+        @{ Id='gpu';               File='gpu.csv';               Cat='系统深度'; Type='csv';  Action={ Get-GpuRows } },
+        @{ Id='monitors';          File='monitors.csv';          Cat='系统深度'; Type='csv';  Action={ Get-MonitorRows } },
+        @{ Id='fonts';             File='fonts.csv';             Cat='系统深度'; Type='csv';  Action={ Get-FontRows } },
+
+        # ---- 应用与策略 ----
+        @{ Id='uwp-apps';          File='uwp-apps.csv';          Cat='系统深度'; Type='csv';  Action={ Get-UwpAppRows } },
+        @{ Id='windows-features';  File='windows-features.csv';  Cat='系统深度'; Type='csv';  Action={ Get-OptionalFeatureRows } },
+        @{ Id='gpo-result';        File='gpo-result.txt';        Cat='系统深度'; Type='text'; Action={ Get-GpoResultText } },
+        @{ Id='defender-config';   File='defender-config.txt';   Cat='系统深度'; Type='text'; Action={ Get-DefenderConfigText } },
+        @{ Id='smb-config';        File='smb-config.txt';        Cat='系统深度'; Type='text'; Action={ Get-SmbConfigText } },
+        @{ Id='rdp-config';        File='rdp-config.txt';        Cat='系统深度'; Type='text'; Action={ Get-RdpConfigText } },
+        @{ Id='winrm-config';      File='winrm-config.txt';      Cat='系统深度'; Type='text'; Action={ Get-WinRmConfigText } },
+        @{ Id='timezone-region';   File='timezone-region.txt';   Cat='系统深度'; Type='text'; Action={ Get-TimeZoneText } },
+        @{ Id='input-methods';     File='input-methods.csv';     Cat='系统深度'; Type='csv';  Action={ Get-InputMethodRows } },
+
+        # ---- 网络追加：无线、硬件、转换、明细 ----
+        @{ Id='wifi-profiles';     File='wifi-profiles.csv';     Cat='网络追加'; Type='csv';  Action={ Get-WifiProfileRows } },
+        @{ Id='wlan-all';          File='wlan-all.txt';          Cat='网络追加'; Type='text'; Action={ Get-WlanText } },
+        @{ Id='nic-hardware';      File='nic-hardware.csv';      Cat='网络追加'; Type='csv';  Action={ Get-NicHardwareRows } },
+        @{ Id='nic-drivers';       File='nic-drivers.csv';       Cat='网络追加'; Type='csv';  Action={ Get-NicDriverRows } },
+        @{ Id='adapter-statistics';File='adapter-statistics.csv';Cat='网络追加'; Type='csv';  Action={ Get-NetAdapterStatisticsRows } },
+        @{ Id='ipv6-transition';   File='ipv6-transition.txt';   Cat='网络追加'; Type='text'; Action={ Get-Ipv6TransitionText } },
+        @{ Id='route-policy';      File='route-policy.txt';      Cat='网络追加'; Type='text'; Action={ Get-RoutePolicyText } },
+        @{ Id='dns-cache';         File='dns-cache.csv';         Cat='网络追加'; Type='csv';  Action={ Get-DnsCacheRows } },
+        @{ Id='tcp-connections';   File='tcp-connections.csv';   Cat='网络追加'; Type='csv';  Action={ Get-TcpConnectionRows } },
+        @{ Id='udp-endpoints';     File='udp-endpoints.csv';     Cat='网络追加'; Type='csv';  Action={ Get-UdpEndpointRows } },
+        @{ Id='arp-detail';        File='arp-detail.csv';        Cat='网络追加'; Type='csv';  Action={ Get-ArpDetailRows } },
+        @{ Id='firewall-detail';   File='firewall-detail.txt';   Cat='网络追加'; Type='text'; Action={ Get-FirewallDetailText } },
+        @{ Id='netsh-interface';   File='netsh-interface.txt';   Cat='网络追加'; Type='text'; Action={ Get-NetshInterfaceText } },
+        @{ Id='netsh-firewall';    File='netsh-firewall.txt';    Cat='网络追加'; Type='text'; Action={ Get-NetshFirewallText } },
+        @{ Id='netsh-http';        File='netsh-http.txt';        Cat='网络追加'; Type='text'; Action={ Get-NetshHttpText } },
+        @{ Id='proxy-pac';         File='proxy-pac.txt';         Cat='网络追加'; Type='text'; Action={ Get-ProxyPacText } },
+        @{ Id='qos-policy';        File='qos-policy.txt';        Cat='网络追加'; Type='text'; Action={ Get-QosPolicyText } },
+        @{ Id='netbios-config';    File='netbios-config.txt';    Cat='网络追加'; Type='text'; Action={ Get-NetBiosConfigText } },
+        @{ Id='lmhosts';           File='lmhosts.txt';           Cat='网络追加'; Type='text'; Action={ Get-LmHostsText } },
+        @{ Id='dhcp-config';       File='dhcp-config.txt';       Cat='网络追加'; Type='text'; Action={ Get-DhcpConfigText } }
     )
+
 }
 
 # ---------------------------------------------------------------- 进度文件

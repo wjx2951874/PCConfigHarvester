@@ -45,6 +45,8 @@ function Test-Case {
 . (Join-Path $Root 'lib/Collect-Config.ps1')
 . (Join-Path $Root 'lib/Upload.ps1')
 . (Join-Path $Root 'lib/Collect-ControlDeep.ps1')
+. (Join-Path $Root 'lib/Collect-SystemDeep.ps1')
+. (Join-Path $Root 'lib/Collect-NetworkMore.ps1')
 
 Write-Host ''
 Write-Host 'schoolwjs 采集器 · 冒烟测试' -ForegroundColor Cyan
@@ -237,6 +239,19 @@ Test-Case '管控关键词：希沃命中' { Test-ControlKeyword -Text 'SeewoGue
 Test-Case '管控关键词：TightVNC 命中' { Test-ControlKeyword -Text 'tvnserver.exe' }
 Test-Case '管控关键词：普通进程不命中' { -not (Test-ControlKeyword -Text 'notepad.exe') }
 Test-Case '管控关键词：空值不命中' { -not (Test-ControlKeyword -Text '') }
+
+Test-Case 'SystemDeep 关键函数可见' {
+    (Get-Command Get-WindowsProductKeyText) -and (Get-Command Get-DiskVolumeRows) -and (Get-Command Get-RootCertRows)
+}
+Test-Case 'NetworkMore 关键函数可见' {
+    (Get-Command Get-Ipv6TransitionText) -and (Get-Command Get-WifiProfileRows) -and (Get-Command Get-TcpConnectionRows)
+}
+Test-Case '产品密钥解码算法能跑' {
+    $bytes = New-Object byte[] 164
+    for ($i = 0; $i -lt 164; $i++) { $bytes[$i] = 0 }
+    $k = ConvertFrom-DigitalProductId -Bytes $bytes
+    ($k.Length -eq 29 -and $k.Substring(5,1) -eq '-')
+}
 
 Write-Host ''
 Write-Host ('通过 {0} / 失败 {1}' -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })

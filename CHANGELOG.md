@@ -117,3 +117,24 @@ PowerShell 7.6.10 与 PowerShell 5.1（机房目标机的默认真实版本）�
 - 快捷方式去掉 `-Resume`（找不到可续会话会直接 exit 2，首次打开会闪退），改为默认自动续采
 - 新增 `tests/resume-test.ps1`：真机三阶段验证（中途强杀 / 重开接上 / 坏 state 恢复）
 - CI 增加 full 档计时与续采实测
+
+## 0.8.0 — 采集面扩到 105 项
+
+按「能采的全采」再补 43 项，新增两个模块。
+
+系统深度（23 项）：Windows 产品密钥（含 DigitalProductId 解码）、磁盘卷/分区、
+BitLocker、TPM、BCD 启动配置、BIOS/主板/机箱、根证书库、本地组、打印机、
+映射网络驱动器、USB 设备历史、显卡、显示器、字体、UWP 应用、
+Windows 可选功能、组策略结果（gpresult）、Defender 配置、SMB 配置、
+RDP 配置、WinRM 配置、时区与区域、输入法。
+
+网络追加（20 项）：Wi-Fi 配置文件（密码字段打码）、WLAN 全量状态、
+网卡硬件层（PNP/PCI/MAC/速率）、网卡驱动与签名、适配器统计、
+IPv6 转换（ISATAP/Teredo/6to4/前缀策略/隐私扩展）、路由与目的缓存、
+DNS 缓存、TCP 连接、UDP 端点、ARP/邻居明细、防火墙规则明细、
+netsh 接口/防火墙/WinHTTP、代理 PAC、QoS 策略、NetBIOS 配置、
+LMHosts、DHCP 配置。
+
+修正：PowerShell 数组字面量不允许尾随逗号；产品密钥解码的字节边界。
+
+安装包同步补齐两个模块，重建为 147 KB。
