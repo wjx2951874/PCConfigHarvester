@@ -153,6 +153,10 @@ Set-LogFile -Path $logPath
 
 $script:MaxFiles = if ($Mode -eq 'full') { 8000 } else { 1200 }
 
+# 目录统计的时间预算（秒）。真机实测 program-files-tree 在冷缓存下
+# 单靠遍历就要 227 秒，必须设上限，否则整轮采集会被单项拖垮。
+$script:TreeBudgetSeconds = if ($Mode -eq 'full') { 40 } else { 15 }
+
 # 配置内容层单次最多收多少个配置文件。600 个按平均 20KB 算约 12MB 原始体积，
 # 压完 2-4MB。再多就会把 full 档拖到十几分钟，广播窗口扛不住。
 $script:MaxConfigFiles = 600
@@ -218,7 +222,7 @@ $items = @(
     @{ Id='env-vars';            File='env-vars.csv';               Cat='系统/硬件/账户'; Type='csv';  Action={ Get-EnvVarRows } },
 
     @{ Id='installed-programs';  File='installed-programs.csv';     Cat='软件';          Type='csv';  Action={ Get-InstalledProgramRows } },
-    @{ Id='restore-software-hits';File='restore-software-hits.csv'; Cat='软件';          Type='csv';  Action={ Get-RestoreSoftwareHits } },
+    @{ Id='restore-software-hits';File='restore-software-hits.csv'; Cat='软件';          Type='csv';  Headers=@('MatchedKeyword','Name','Version','Publisher','InstallLocation'); Action={ Get-RestoreSoftwareHits } },
     @{ Id='drivers';             File='drivers.csv';                Cat='软件';          Type='csv';  Action={ Get-DriverRows } },
 
     @{ Id='services';            File='services.csv';               Cat='服务/任务/进程/自启'; Type='csv'; Action={ Get-ServiceRows } },
@@ -239,13 +243,13 @@ $items = @(
     @{ Id='tailscale-status';    File='tailscale-status.txt';       Cat='Tailscale';     Type='text'; Action={ Get-TailscaleStatusText } },
     @{ Id='tailscale-status-json';File='tailscale-status.json';     Cat='Tailscale';     Type='text'; Action={ Get-TailscaleStatusJson } },
     @{ Id='tailscale-netcheck';  File='tailscale-netcheck.txt';     Cat='Tailscale';     Type='text'; Action={ Get-TailscaleNetcheckText } },
-    @{ Id='tailscale-files';     File='tailscale-files.csv';        Cat='Tailscale';     Type='csv';  Action={ Get-TailscaleFileRows } },
+    @{ Id='tailscale-files';     File='tailscale-files.csv';        Cat='Tailscale';     Type='csv';  Headers=@('Root','RelativePath','SizeBytes','LastWrite'); Action={ Get-TailscaleFileRows } },
 
     @{ Id='events-error-24h';    File='events-error-24h.csv';       Cat='文件系统/事件/管控文件树'; Type='csv'; Action={ Get-EventErrorRows -MaxEvents 300 } },
 
     # 以下三项递归开销大，放最后
-    @{ Id='appdata-folders';     File='appdata-folders.csv';        Cat='软件';          Type='csv';  Action={ Get-AppDataFolderRows } },
-    @{ Id='program-files-tree';  File='program-files-tree.csv';     Cat='软件';          Type='csv';  Action={ Get-ProgramFilesTreeRows } },
+    @{ Id='appdata-folders';     File='appdata-folders.csv';        Cat='软件';          Type='csv';  Action={ Get-AppDataFolderRows -BudgetSeconds ([int]($script:TreeBudgetSeconds / 2)) } },
+    @{ Id='program-files-tree';  File='program-files-tree.csv';     Cat='软件';          Type='csv';  Action={ Get-ProgramFilesTreeRows -BudgetSeconds $script:TreeBudgetSeconds } },
     @{ Id='control-software-files';File='control-software-files.csv';Cat='文件系统/事件/管控文件树'; Type='csv'; Action={ (Get-ControlSoftwareFileRows -MaxFiles $script:MaxFiles).Rows } },
     @{ Id='user-and-edrive-files';File='user-and-edrive-files.csv'; Cat='文件系统/事件/管控文件树'; Type='csv'; Action={ (Get-UserAndDriveFileRows -MaxFiles $script:MaxFiles).Rows } }
 )
@@ -363,8 +367,18 @@ foreach ($it in $items) {
             'text' { Write-TextFile -Path $target -Content ([string]$data) }
             'csv'  {
                 if ($null -eq $data -or @($data).Count -eq 0) {
-                    Write-TextFile -Path $target -Content ''
-                    Write-Log ("    {0} 无数据（已写空文件占位）" -f $it.File) -Level WARN
+                    # 无数据也要留表头，否则下游拿到 0 字节文件无法判断字段口径
+                    $hdr = ''
+                    if ($it.ContainsKey('Headers') -and $it.Headers) {
+                        $hdr = (($it.Headers | ForEach-Object { '"' + $_ + '"' }) -join ',') + "`r`n"
+                    }
+                    Write-TextFile -Path $target -Content $hdr
+                    if ($hdr) {
+                        Write-Log ("    {0} 无数据（已写表头占位）" -f $it.File) -Level WARN
+                    }
+                    else {
+                        Write-Log ("    {0} 无数据（已写空文件占位）" -f $it.File) -Level WARN
+                    }
                 }
                 else {
                     Export-CsvFile -Data $data -Path $target

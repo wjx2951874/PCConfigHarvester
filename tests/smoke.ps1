@@ -41,6 +41,7 @@ function Test-Case {
 
 # 顶层 dot-source：放在 Test-Case 的 scriptblock 里会让函数只存活于该局部作用域
 . (Join-Path $Root 'lib/Common.ps1')
+. (Join-Path $Root 'lib/Collect-Software.ps1')
 . (Join-Path $Root 'lib/Collect-Config.ps1')
 . (Join-Path $Root 'lib/Upload.ps1')
 
@@ -199,6 +200,32 @@ Test-Case '压缩包保留目录结构' {
     }
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     $ok
+}
+
+Test-Case '目录统计：正常计数' {
+    $base = Join-Path ([System.IO.Path]::GetTempPath()) ('smoke_tree_' + [guid]::NewGuid().ToString('N'))
+    $sub = Join-Path $base 'a/b'
+    Initialize-Directory -Path $sub | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $base 'one.txt'), 'aaaa')
+    [System.IO.File]::WriteAllText((Join-Path $sub 'two.txt'), 'bb')
+    $st = Get-TreeStats -Path $base
+    $ok = ($st.Files -eq 2) -and ($st.Bytes -eq 6) -and (-not $st.Truncated)
+    Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+    $ok
+}
+
+Test-Case '目录统计：预算耗尽即停' {
+    # 用过去的截止时间模拟「一开始就没预算」
+    $past = [datetime]::UtcNow.AddSeconds(-5)
+    $st = Get-TreeStats -Path ([System.IO.Path]::GetTempPath()) -Deadline $past
+    ($st.Truncated -eq $true) -and ($st.Files -eq 0)
+}
+
+Test-Case '目录统计：不存在路径不抛异常' {
+    $tmp = [System.IO.Path]::GetTempPath()
+    $p = Join-Path $tmp ('no_such_dir_' + [guid]::NewGuid().ToString('N'))
+    $st = Get-TreeStats -Path $p
+    ($st.Files -eq 0) -and (-not $st.Truncated)
 }
 
 # ---------------------------------------------------------------- 汇总

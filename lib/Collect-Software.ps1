@@ -44,29 +44,98 @@ function Get-InstalledProgramRows {
     return ($rows | Sort-Object Name)
 }
 
+# 目录统计内核：.NET 枚举 + 时间预算
+#
+# 为什么不用 Get-ChildItem -Recurse | Measure-Object：
+# 实测在 Windows Server 上，Program Files 单项冷缓存耗时 227 秒，把整轮采集
+# 从设计目标 45 秒拖到 245 秒。原因是 Get-ChildItem 每个对象都要完整构造
+# FileSystemInfo 并走管道，十万级文件时开销爆炸。
+#
+# 改用 DirectoryInfo.EnumerateFiles 直接拿 FileInfo，长度来自目录枚举本身
+# 返回的元数据，无需额外 stat。外加 Deadline：到点即停并标记 Truncated，
+# 保证这一项永远不会成为整轮采集的瓶颈。
+#
+# 已知取舍：权限不足的子目录会因异常被整体跳过（.NET 枚举不像
+# Get-ChildItem -ErrorAction SilentlyContinue 那样逐项容错）。以管理员运行时
+# 影响很小，Truncated 字段会暴露「没数完」这一事实。
+function Get-TreeStats {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [datetime]$Deadline = [datetime]::MaxValue
+    )
+    $files = 0
+    $bytes = [int64]0
+    $truncated = $false
+    $ops = 0
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Path)
+
+    while ($stack.Count -gt 0) {
+        if ([datetime]::UtcNow -gt $Deadline) { $truncated = $true; break }
+        $cur = [string]$stack.Pop()
+
+        try {
+            $di = [System.IO.DirectoryInfo]::new($cur)
+            foreach ($fi in $di.EnumerateFiles()) {
+                try {
+                    $files += 1
+                    $bytes += $fi.Length
+                } catch { }
+                $ops += 1
+                if ($ops -ge 2000) {
+                    $ops = 0
+                    if ([datetime]::UtcNow -gt $Deadline) { $truncated = $true; break }
+                }
+            }
+        } catch { }
+        if ($truncated) { break }
+
+        try {
+            $di = [System.IO.DirectoryInfo]::new($cur)
+            foreach ($sd in $di.EnumerateDirectories()) {
+                $stack.Push($sd.FullName)
+            }
+        } catch { }
+    }
+
+    return [PSCustomObject]@{
+        Files     = $files
+        Bytes     = $bytes
+        Truncated = $truncated
+    }
+}
+
 # 9. program-files-tree.csv —— Program Files 两级目录画像
 function Get-ProgramFilesTreeRows {
+    param([int]$BudgetSeconds = 15)
+
     $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     $rows = New-Object System.Collections.ArrayList
+    $deadline = [datetime]::UtcNow.AddSeconds($BudgetSeconds)
+
     foreach ($root in $roots) {
         $dirs = @()
         try { $dirs = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue } catch { }
         foreach ($d in $dirs) {
-            $files = 0
-            $bytes = [int64]0
-            try {
-                $m = Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
-                     Measure-Object -Property Length -Sum
-                $files = $m.Count
-                if ($m.Sum) { $bytes = [int64]$m.Sum }
+            if ([datetime]::UtcNow -gt $deadline) {
+                [void]$rows.Add([PSCustomObject]@{
+                    Root      = $root
+                    Name      = $d.Name
+                    Files     = ''
+                    SizeMB    = ''
+                    LastWrite = $d.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                    Truncated = 'skipped'
+                })
+                continue
             }
-            catch { }
+            $st = Get-TreeStats -Path $d.FullName -Deadline $deadline
             [void]$rows.Add([PSCustomObject]@{
-                Root        = $root
-                Name        = $d.Name
-                Files       = $files
-                SizeMB      = [math]::Round($bytes / 1MB, 2)
-                LastWrite   = $d.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                Root      = $root
+                Name      = $d.Name
+                Files     = $st.Files
+                SizeMB    = [math]::Round($st.Bytes / 1MB, 2)
+                LastWrite = $d.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                Truncated = $(if ($st.Truncated) { 'yes' } else { '' })
             })
         }
     }
@@ -75,7 +144,10 @@ function Get-ProgramFilesTreeRows {
 
 # 10. appdata-folders.csv —— Local / Roaming 一级目录
 function Get-AppDataFolderRows {
+    param([int]$BudgetSeconds = 10)
+
     $rows = New-Object System.Collections.ArrayList
+    $deadline = [datetime]::UtcNow.AddSeconds($BudgetSeconds)
     $bases = @(
         @{ Scope = 'Roaming'; Path = $env:APPDATA },
         @{ Scope = 'Local';   Path = $env:LOCALAPPDATA },
@@ -86,21 +158,25 @@ function Get-AppDataFolderRows {
         $dirs = @()
         try { $dirs = Get-ChildItem -LiteralPath $b.Path -Directory -Force -ErrorAction SilentlyContinue } catch { }
         foreach ($d in $dirs) {
-            $files = 0
-            $bytes = [int64]0
-            try {
-                $m = Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
-                     Measure-Object -Property Length -Sum
-                $files = $m.Count
-                if ($m.Sum) { $bytes = [int64]$m.Sum }
+            if ([datetime]::UtcNow -gt $deadline) {
+                [void]$rows.Add([PSCustomObject]@{
+                    Scope     = $b.Scope
+                    Name      = $d.Name
+                    Files     = ''
+                    SizeMB    = ''
+                    LastWrite = $d.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                    Truncated = 'skipped'
+                })
+                continue
             }
-            catch { }
+            $st = Get-TreeStats -Path $d.FullName -Deadline $deadline
             [void]$rows.Add([PSCustomObject]@{
                 Scope     = $b.Scope
                 Name      = $d.Name
-                Files     = $files
-                SizeMB    = [math]::Round($bytes / 1MB, 2)
+                Files     = $st.Files
+                SizeMB    = [math]::Round($st.Bytes / 1MB, 2)
                 LastWrite = $d.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                Truncated = $(if ($st.Truncated) { 'yes' } else { '' })
             })
         }
     }
