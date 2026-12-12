@@ -67,6 +67,142 @@ function Resolve-Token {
     return $null
 }
 
+# ---------------------------------------------------------------- 腾讯云 COS
+
+# COS 的签名（q-sign-algorithm=sha1）是三层嵌套：先算 SignKey，再算
+# HttpString 的 SHA1，最后用 SignKey 对 StringToSign 做 HMAC。
+# 全部用 .NET 原生类实现，不依赖 COS SDK，也不依赖 rclone，
+# 保证机房机器装完就能传，不用额外放一个 20MB 的 exe。
+
+function Get-Sha1Hex {
+    param([byte[]]$Bytes)
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    try { $hash = $sha.ComputeHash($Bytes) }
+    finally { $sha.Dispose() }
+    return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+}
+
+function Get-HmacSha1Hex {
+    param([string]$Key, [string]$Message)
+    $h = New-Object System.Security.Cryptography.HMACSHA1
+    try {
+        $h.Key = [System.Text.Encoding]::UTF8.GetBytes($Key)
+        $hash = $h.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Message))
+    }
+    finally { $h.Dispose() }
+    return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+}
+
+function Get-CosAuthorization {
+    param(
+        [Parameter(Mandatory)][string]$SecretId,
+        [Parameter(Mandatory)][string]$SecretKey,
+        [Parameter(Mandatory)][string]$Method,
+        [Parameter(Mandatory)][string]$HostName,
+        [Parameter(Mandatory)][string]$Path,
+        [int]$TtlSeconds = 900
+    )
+    $now = [int]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    $keyTime = '{0};{1}' -f $now, ($now + $TtlSeconds)
+
+    $signKey = Get-HmacSha1Hex -Key $SecretKey -Message $keyTime
+
+    # HttpString 的空行不能省：method\npath\n<query>\nhost=...\n
+    $httpString = $Method.ToLowerInvariant() + "`n" + $Path + "`n" + "`n" + 'host=' + $HostName + "`n"
+    $httpSha = Get-Sha1Hex -Bytes ([System.Text.Encoding]::UTF8.GetBytes($httpString))
+    $stringToSign = "sha1`n" + $keyTime + "`n" + $httpSha + "`n"
+    $signature = Get-HmacSha1Hex -Key $signKey -Message $stringToSign
+
+    return ('q-sign-algorithm=sha1&q-ak={0}&q-sign-time={1}&q-key-time={1}&q-header-list=host&q-url-param-list=&q-signature={2}' -f $SecretId, $keyTime, $signature)
+}
+
+function Resolve-CosCredentials {
+    param($Target, [string]$Root)
+
+    $id = $null; $key = $null
+    if ($Target.secretIdEnv) { $id = [Environment]::GetEnvironmentVariable($Target.secretIdEnv) }
+    if ($Target.secretKeyEnv) { $key = [Environment]::GetEnvironmentVariable($Target.secretKeyEnv) }
+    if ($id -and $key) { return @{ SecretId = $id; SecretKey = $key } }
+
+    # 持久盘上的 cos.txt，两行：SecretId / SecretKey。
+    # 比环境变量可靠：C 盘还原会清掉注册表里的环境变量，E 盘文件还在。
+    $roots = @()
+    if ($Root) { $roots += $Root }
+    if ($script:HarvesterRoot) { $roots += $script:HarvesterRoot }
+    foreach ($r in $roots) {
+        $cf = Join-Path $r 'cos.txt'
+        if (Test-Path -LiteralPath $cf) {
+            try {
+                $lines = @([System.IO.File]::ReadAllLines($cf) | Where-Object { $_.Trim() })
+                if ($lines.Count -ge 2) {
+                    return @{ SecretId = $lines[0].Trim(); SecretKey = $lines[1].Trim() }
+                }
+            }
+            catch { }
+        }
+    }
+
+    if ($Target.secretId -and $Target.secretKey) {
+        return @{ SecretId = $Target.secretId; SecretKey = $Target.secretKey }
+    }
+    return $null
+}
+
+function Test-CosReachable {
+    param([string]$Bucket, [string]$Region, $Cred)
+
+    $hostName = '{0}.cos.{1}.myqcloud.com' -f $Bucket, $Region
+    try {
+        $auth = Get-CosAuthorization -SecretId $Cred.SecretId -SecretKey $Cred.SecretKey `
+                  -Method 'head' -HostName $hostName -Path '/'
+        $req = [System.Net.HttpWebRequest]::Create("https://$hostName/")
+        $req.Method = 'HEAD'
+        $req.Timeout = 15000
+        $req.Headers.Add('Authorization', $auth)
+        $resp = $req.GetResponse()
+        try { $code = [int]$resp.StatusCode } finally { $resp.Dispose() }
+        return ($code -ge 200 -and $code -lt 300)
+    }
+    catch {
+        Write-Log ('    COS 探测失败：' + $_.Exception.Message) -Level WARN
+        return $false
+    }
+}
+
+function Push-CosFile {
+    param(
+        [string]$Bucket, [string]$Region, $Cred,
+        [string]$RemotePath, [string]$LocalFile
+    )
+
+    $hostName = '{0}.cos.{1}.myqcloud.com' -f $Bucket, $Region
+    $path = '/' + $RemotePath.TrimStart('/')
+    $auth = Get-CosAuthorization -SecretId $Cred.SecretId -SecretKey $Cred.SecretKey `
+              -Method 'put' -HostName $hostName -Path $path
+    $url = "https://$hostName$path"
+
+    $req = [System.Net.HttpWebRequest]::Create($url)
+    $req.Method = 'PUT'
+    $req.ContentType = 'application/octet-stream'
+    $req.Timeout = 120000
+    $req.ReadWriteTimeout = 120000
+    $req.Headers.Add('Authorization', $auth)
+
+    $fs = [System.IO.File]::OpenRead($LocalFile)
+    try {
+        $req.ContentLength = $fs.Length
+        $stream = $req.GetRequestStream()
+        try { $fs.CopyTo($stream) }
+        finally { $stream.Dispose() }
+        $resp = $req.GetResponse()
+        try { $code = [int]$resp.StatusCode }
+        finally { $resp.Dispose() }
+    }
+    finally { $fs.Dispose() }
+
+    return ($code -ge 200 -and $code -lt 300)
+}
+
 # ---------------------------------------------------------------- 探测
 
 function Test-GitHubReachable {
@@ -248,6 +384,14 @@ function Initialize-Uploader {
                 }
                 Write-Log 'http 端点不可达，尝试下一个后端' -Level WARN
             }
+            'cos' {
+                $cred = Resolve-CosCredentials -Target $t -Root $script:HarvesterRoot
+                if ($cred -and (Test-CosReachable -Bucket $t.bucket -Region $t.region -Cred $cred)) {
+                    Write-Log ("上传后端就绪：cos ({0} @ {1})" -f $t.bucket, $t.region) -Level OK
+                    return @{ backend='cos'; target=$t; token=$null; cred=$cred }
+                }
+                Write-Log 'COS 不可达或缺少密钥，尝试下一个后端' -Level WARN
+            }
             'rclone' {
                 if (Test-RcloneAvailable) {
                     Write-Log ("上传后端就绪：rclone ({0})" -f $t.remote) -Level OK
@@ -296,6 +440,14 @@ function Push-SingleFile {
                             -Machine $Machine -Session $Session `
                             -RelativePath $RemotePath -LocalFile $LocalFile
                     if ($ok) { return $true }
+                }
+                'cos' {
+                    # COS 是通用对象存储，可能和别的业务共用一个 bucket，
+                    # 用 pathPrefix 把本工具的数据隔到独立前缀下
+                    $cosPath = $RemotePath
+                    if ($t.pathPrefix) { $cosPath = $t.pathPrefix.TrimEnd('/') + '/' + $RemotePath }
+                    if (Push-CosFile -Bucket $t.bucket -Region $t.region -Cred $Uploader.cred `
+                            -RemotePath $cosPath -LocalFile $LocalFile) { return $true }
                 }
                 'rclone' {
                     if (Push-RcloneFile -Remote $t.remote -RemoteSubPath $RemotePath -LocalFile $LocalFile) { return $true }

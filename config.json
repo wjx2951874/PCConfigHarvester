@@ -1,8 +1,19 @@
 {
-  "_说明": "targets 按顺序探测，第一个可达的生效。token 建议放环境变量，不要写进本文件。",
-  "_环境变量示例": "setx GH_TOKEN \"ghp_xxx\"",
-
+  "_说明": "targets 按顺序探测，第一个可达的生效。token/密钥建议放持久盘文件或环境变量，不要写进本文件。",
+  "_密钥文件": {
+    "cos.txt": "两行：SecretId / SecretKey（放 E:\\schoolwjs\\cos.txt，跨 C 盘还原存活）",
+    "token.txt": "一行：GitHub PAT（放 E:\\schoolwjs\\token.txt）"
+  },
   "targets": [
+    {
+      "type": "cos",
+      "bucket": "demuconn-dist-1321312347",
+      "region": "ap-shanghai",
+      "pathPrefix": "schoolwjs",
+      "secretIdEnv": "COS_SECRET_ID",
+      "secretKeyEnv": "COS_SECRET_KEY",
+      "_备注": "腾讯云 COS，443 端口，PowerShell 原生签名，不需要装任何 SDK"
+    },
     {
       "type": "github",
       "owner": "wjx2951874",
@@ -10,23 +21,20 @@
       "branch": "main",
       "pathPrefix": "data",
       "tokenEnv": "GH_TOKEN",
-      "_备注": "走 443 端口，最容易被学校网络放行；需要 token 有 repo 写权限"
+      "_备注": "备选：走 443，最容易被学校网络放行；需要 token 有 repo 写权限"
     },
-
     {
       "type": "http",
       "url": "https://your-domain.example.com",
       "token": "",
       "tokenEnv": "HARVEST_TOKEN",
-      "_备注": "配合 server/receiver.py 自建，POST /api/upload"
+      "_备注": "备选：配合 server/receiver.py 自建，POST /api/upload"
     },
-
     {
       "type": "rclone",
       "remote": "r2:schoolwjs",
-      "_备注": "需先 rclone config 配好 remote，可覆盖 R2 / S3 / WebDAV / 网盘"
+      "_备注": "备选：需先 rclone config 配好 remote，可覆盖 R2 / S3 / WebDAV / 网盘"
     },
-
     {
       "type": "scp",
       "host": "1.2.3.4",
@@ -34,10 +42,9 @@
       "port": 22,
       "key": "C:\\Users\\Administrator\\.ssh\\id_rsa",
       "remotePath": "/data/schoolwjs",
-      "_备注": "依赖 Windows 自带 OpenSSH 客户端"
+      "_备注": "备选：依赖 Windows 自带 OpenSSH 客户端"
     }
   ],
-
   "collect": {
     "defaultMode": "fast",
     "maxFilesFast": 1200,

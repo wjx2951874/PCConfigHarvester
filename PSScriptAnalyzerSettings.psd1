@@ -22,5 +22,11 @@
 
         # 这些函数只读写本机文件和数据，不改变系统状态，不需要 ShouldProcess。
         'PSUseShouldProcessForStateChangingFunctions'
+
+        # COS 的 HMAC-SHA1 签名必须拿到明文字节才能算。SecureString 无法直接
+        # 参与加密运算，转回来只会多一层假安全，还要依赖 DPAPI 或明文转换。
+        # 真正的防护是：密钥不进仓库（.gitignore 已排除 cos.txt）、不进日志、
+        # 优先从持久盘文件读而不是写进 config.json。
+        'PSAvoidUsingPlainTextForPassword'
     )
 }

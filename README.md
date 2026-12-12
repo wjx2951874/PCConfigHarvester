@@ -93,11 +93,12 @@ powershell -ExecutionPolicy Bypass -File upload-only.ps1
 
 它会自动找最近一个采集目录重推。加 `-DeleteAfter` 可以传完删本地。
 
-## 四种上传后端
+## 五种上传后端
 
 | type | 适用 | 说明 |
 |---|---|---|
-| `github` | 首选 | 走 443，最容易过学校网络；token 需 repo 写权限 |
+| `cos` | 国内首选 | 腾讯云 COS，PowerShell 原生签名，零依赖 |
+| `github` | 备选 | 走 443，最容易过学校网络；token 需 repo 写权限 |
 | `http` | 自建 | 配合 `server/receiver.py`，完全可控 |
 | `rclone` | R2 / S3 / 网盘 | 需先 `rclone config`，一个后端覆盖所有对象存储 |
 | `scp` | 自己的 VPS | 依赖 Windows 自带 OpenSSH |
@@ -116,6 +117,35 @@ python3 receiver.py 8080
 - `POST /api/upload` —— 单文件提交
 
 已经验证过的行为：错误 token 返回 401、SHA256 不符拒收、路径穿越拦截、原子写入不留半截文件。
+
+### 腾讯云 COS（推荐用于国内网络）
+
+COS 后端用 PowerShell 原生 .NET 实现签名（`q-sign-algorithm=sha1`），**不需要装 SDK，也不需要 rclone**，装完就能传。
+
+配置只需要三样：bucket、region、密钥。密钥放持久盘：
+
+```
+E:\schoolwjs\cos.txt
+```
+
+文件内容两行，第一行 SecretId，第二行 SecretKey：
+
+```
+AKIDxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+之所以放文件而不是环境变量：C 盘每次还原会把注册表里的环境变量一起清掉，E 盘的文件还在。
+
+上传路径会带 `pathPrefix` 隔离，实际对象形如：
+
+```
+schoolwjs/data/2026-12-12/2026-12-12_1436/system-info.txt
+```
+
+`pathPrefix` 可在 `config.json` 里改；bucket 和别的业务共用也没关系。
+
+已验证：签名、PUT、GET 回读三项均通过。
 
 ## 配置内容层（仅 full 档）
 

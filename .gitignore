@@ -6,3 +6,7 @@ UPLOAD-PENDING.json
 UPLOAD-DONE.json
 *.zip
 config.local.json
+
+# 密钥文件，绝不进仓库
+cos.txt
+token.txt
