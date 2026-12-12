@@ -1,3 +1,31 @@
+## 0.6.0 — 2026-12-12
+
+首次在真实 Windows 环境验证，并修复由此暴露的性能缺陷。
+
+### 验证环境
+GitHub Actions `windows-latest`（Windows Server 2025 Datacenter），分别用
+PowerShell 7.6.10 与 PowerShell 5.1（机房目标机的默认真实版本）各跑一轮。
+
+### 修复
+- **`program-files-tree.csv` 冷缓存下耗时 227 秒**，把 fast 档从设计目标
+  45 秒拖到 245 秒，直接破坏「老师按一次只给一个窗口」的核心约束。
+  改用 `DirectoryInfo.EnumerateFiles` 并加入时间预算，降到 15 秒内。
+- 预算按剩余目录数公平切分。首版实现中 `Amazon` 单个目录 22963 个文件
+  吃光全部配额，导致其余 80 个目录全被标 `skipped`；修正后 82 个目录
+  61 个完整统计、21 个截断、0 个跳过。
+- 无数据的 CSV 由 0 字节空文件改为写表头占位，下游可判断字段口径。
+
+### 新增
+- `.github/workflows/windows-verify.yml`：Windows Server 上跑 fast / full
+  两档，并校验 PS 5.1 兼容性，产物上传为 artifact。
+- `program-files-tree.csv` 与 `appdata-folders.csv` 新增 `Truncated` 列。
+- 冒烟测试新增 3 个用例（计数正确性、预算耗尽、路径不存在），共 18 项。
+
+### 实测结果（Windows Server 2025，PS 5.1）
+- fast 档：**21 秒**，32 项成功 / 0 失败 / 0 跳过，34 个文件全部非空
+- 真实数据量：440 条已装程序、259 个服务、343 条防火墙规则、
+  423 个驱动、210 个计划任务
+
 # 变更记录
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
