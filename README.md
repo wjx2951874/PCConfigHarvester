@@ -1,4 +1,4 @@
-# schoolwjs 采集器
+﻿# schoolwjs 采集器
 
 学校机房电脑环境画像的一键采集工具。输出严格对齐 `schoolwjs` 仓库已有的 `DATA-DICTIONARY.md` 口径，采完自动上传。
 
@@ -182,6 +182,18 @@ fast 档只出画像。想要「软件怎么配的」，得跑 full 档，它会
 **打码规则：** 值名命中 `PASSWORD`/`TOKEN`/`SECRET`/`PRIVATE`/`COOKIE`/`SESSION`/`ACCESS_KEY` 等词时，只把值换成 `<REDACTED>`，键名保留。这样配置结构还在，凭据不落库。注意规则偏保守——像 `AuthMode` 这种含 AUTH 但不是凭据的也会被打码，介意的话改 `lib/Common.ps1` 里的 `Test-SensitiveName`。
 
 **代价：** 单次从 3–8 分钟涨到 5–12 分钟。这就是为什么它排在最后——万一被掐，画像层那 32 个文件已经全送走了，配置层丢多少算多少，下次续采补上。
+
+## 软件载荷：把软件本体一起带走（仅 full 档）
+
+光有「装了什么」不够，有些机器上的软件版本外面根本下不到（教育定制版、校内授权版、厂商预装版）。full 档会把软件安装目录压成 zip 一起传。
+
+**做法**：读三处卸载注册表拿到显示名、版本、安装路径 → 按「预计占用」从大到小排 → 每个软件单独打一个 zip 传到 `payload/` 下。单个包上限 200MB，全部合计上限 300MB，超了跳过并记进 `payload-skipped.csv`。
+
+**为什么不合成一个大包**：合成一个的话，中途被老师关掉，下次得从第一个字节重传。拆成独立包后，续传粒度落到「这一个软件」，已传完的永远不会再传。
+
+**排除的目录**：`Windows`、`WindowsApps`、`Common Files`、`DriverStore`、`Package Cache`、`Installer`。这些是系统组件和安装缓存，几百兆而且换台机器就有，没必要带走。
+
+**怎么调预算**：改 `collect.ps1` 里 `$script:PayloadBudgetMB`（full 档 300、fast 档 0）。你的网络能扛就往上加，COB 单次 PUT 上限是 5GB。
 
 ## 输出结构
 
