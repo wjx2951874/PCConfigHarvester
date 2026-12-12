@@ -171,76 +171,6 @@ $script:TreeBudgetSeconds = if ($Mode -eq 'full') { 600 } else { 15 }
 # 压完仍在可接受范围，30 分钟窗口扛得住。
 $script:MaxConfigFiles = if ($Mode -eq 'full') { 3000 } else { 600 }
 
-# ---------------------------------------------------------------- 丢失恢复
-# 老师「关闭所有程序」是 TerminateProcess，进程随时可能死在写 state.json 的
-# 那一瞬间。文件被截断后 ConvertFrom-Json 会失败，上一轮的 done 清单就没了。
-# 这时候按文件系统反推：会话目录里已经存在且非空的产出文件，就是采过的项。
-# 宁可多算一项（跳过重采），也不能少算（重头再来）。
-if ($resumeState -and $state.done.Count -eq 0) {
-    Write-Log 'state.json 里的已完成清单不可用，改为按会话目录已有文件推断' -Level WARN
-}
-if ($resumeState) {
-    $recovered = 0
-    foreach ($it in $items) {
-        if ($state.done -contains $it.Id) { continue }
-        $p = Join-Path $sessionDir $it.File
-        if (-not (Test-Path -LiteralPath $p)) { continue }
-        if ((Get-Item -LiteralPath $p).Length -le 0) { continue }
-        $state.done = @($state.done) + $it.Id
-        $recovered++
-    }
-    if ($recovered -gt 0) {
-        Write-Log ("按文件系统补回 {0} 项已完成记录（进度合计 {1} 项）" -f $recovered, $state.done.Count) -Level OK
-    }
-}
-
-Write-Log '========================================' -Level STEP
-Write-Log ("schoolwjs 采集器启动  模式={0}" -f $Mode) -Level STEP
-Write-Log ("主机={0}  用户={1}" -f $identity.computer, $identity.user)
-Write-Log ("输出={0}" -f $sessionDir)
-Write-Log ("管理员={0}  PS版本={1}" -f (Test-IsAdmin), $PSVersionTable.PSVersion)
-Write-Log '========================================' -Level STEP
-
-if (-not (Test-IsAdmin)) {
-    Write-Log '未以管理员运行：部分项（防火墙、进程命令行、驱动）会缺失。' -Level WARN
-}
-
-# ---------------------------------------------------------------- 断点状态
-
-# status 取值：
-#   running   采集中
-#   collected 采集完成，但仍有个别文件没送达
-#   complete  采集完成且全部送达，下次不会再接这个会话
-$state = @{
-    done         = @()
-    failed       = @()
-    uploaded     = @()
-    status       = 'running'
-    startedAt    = (Get-Date).ToString('s')
-    remotePrefix = ''
-}
-
-if ($resumeState) {
-    $state.done         = @($resumeState.done)
-    $state.failed       = @($resumeState.failed)
-    $state.uploaded     = @($resumeState.uploaded)
-    $state.startedAt    = if ($resumeState.startedAt) { $resumeState.startedAt } else { $state.startedAt }
-    $state.remotePrefix = if ($resumeState.remotePrefix) { $resumeState.remotePrefix } else { '' }
-    $state.status       = 'running'
-
-    Write-Log ("断点续采：接上 {0}，已完成 {1} 项、已送达 {2} 项" -f `
-        [System.IO.Path]::GetFileName($sessionDir), $state.done.Count, $state.uploaded.Count) -Level OK
-}
-
-function Save-State {
-    try {
-        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        $json = $state | ConvertTo-Json -Depth 6
-        [System.IO.File]::WriteAllText($statePath, $json, $utf8NoBom)
-    }
-    catch { }
-}
-
 # ---------------------------------------------------------------- 任务表
 
 # Type: text | csv | json
@@ -377,6 +307,76 @@ function Write-ProgressFile {
         if (-not $p) { continue }
         try { Write-TextFile -Path $p -Content $text } catch { }
     }
+}
+
+Write-Log '========================================' -Level STEP
+Write-Log ("schoolwjs 采集器启动  模式={0}" -f $Mode) -Level STEP
+Write-Log ("主机={0}  用户={1}" -f $identity.computer, $identity.user)
+Write-Log ("输出={0}" -f $sessionDir)
+Write-Log ("管理员={0}  PS版本={1}" -f (Test-IsAdmin), $PSVersionTable.PSVersion)
+Write-Log '========================================' -Level STEP
+
+if (-not (Test-IsAdmin)) {
+    Write-Log '未以管理员运行：部分项（防火墙、进程命令行、驱动）会缺失。' -Level WARN
+}
+
+# ---------------------------------------------------------------- 断点状态
+
+# status 取值：
+#   running   采集中
+#   collected 采集完成，但仍有个别文件没送达
+#   complete  采集完成且全部送达，下次不会再接这个会话
+$state = @{
+    done         = @()
+    failed       = @()
+    uploaded     = @()
+    status       = 'running'
+    startedAt    = (Get-Date).ToString('s')
+    remotePrefix = ''
+}
+
+if ($resumeState) {
+    $state.done         = @($resumeState.done)
+    $state.failed       = @($resumeState.failed)
+    $state.uploaded     = @($resumeState.uploaded)
+    $state.startedAt    = if ($resumeState.startedAt) { $resumeState.startedAt } else { $state.startedAt }
+    $state.remotePrefix = if ($resumeState.remotePrefix) { $resumeState.remotePrefix } else { '' }
+    $state.status       = 'running'
+
+}
+
+function Save-State {
+    try {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $json = $state | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText($statePath, $json, $utf8NoBom)
+    }
+    catch { }
+}
+
+# ---------------------------------------------------------------- 丢失恢复
+# 老师「关闭所有程序」是 TerminateProcess，进程随时可能死在写 state.json 的
+# 那一瞬间。文件被截断后 ConvertFrom-Json 会失败，上一轮的 done 清单就没了。
+# 这时候按文件系统反推：会话目录里已经存在且非空的产出文件，就是采过的项。
+# 宁可多算一项（跳过重采），也不能少算（重头再来）。
+if ($resumeState -and $state.done.Count -eq 0) {
+    Write-Log 'state.json 里的已完成清单不可用，改为按会话目录已有文件推断' -Level WARN
+}
+if ($resumeState) {
+    $recovered = 0
+    foreach ($it in $items) {
+        if ($state.done -contains $it.Id) { continue }
+        $p = Join-Path $sessionDir $it.File
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        if ((Get-Item -LiteralPath $p).Length -le 0) { continue }
+        $state.done = @($state.done) + $it.Id
+        $recovered++
+    }
+    if ($recovered -gt 0) {
+        Write-Log ("按文件系统补回 {0} 项已完成记录（进度合计 {1} 项）" -f $recovered, $state.done.Count) -Level OK
+    }
+    Write-Log ("断点续采：接上 {0}，已完成 {1} 项、已送达 {2} 项" -f `
+        [System.IO.Path]::GetFileName($sessionDir), $state.done.Count, $state.uploaded.Count) -Level OK
 }
 
 # ---------------------------------------------------------------- 执行
