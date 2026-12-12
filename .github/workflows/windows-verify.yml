@@ -77,6 +77,24 @@ jobs:
           Write-Host "`n===== events-error-24h.csv (前 5 行) ====="
           Get-Content (Join-Path $d 'events-error-24h.csv') -TotalCount 5 -Encoding UTF8 | Write-Host
 
+      # 机房那台 Win10 22H2 默认只有 PowerShell 5.1，这才是真实执行环境。
+      # pwsh 7 跑通不代表 5.1 跑通：两者在 CIM 行为、错误处理、字符串插值上有差异。
+      - name: 采集 fast 档（PowerShell 5.1）
+        shell: powershell
+        run: |
+          Write-Host "版本: $($PSVersionTable.PSVersion)"
+          $out = Join-Path $env:RUNNER_TEMP 'harvest_ps51'
+          & "$PWD\collect.ps1" -Mode fast -Fresh -OutDir $out
+          Write-Host "退出码: $LASTEXITCODE"
+          $dir = Get-ChildItem $out -Directory -Filter 'data_*' | Select-Object -First 1
+          if (-not $dir) { throw "PS 5.1 下没有产出" }
+          $files = Get-ChildItem $dir.FullName -File
+          Write-Host "文件总数: $($files.Count)，非空: $(($files | Where-Object { $_.Length -gt 0 }).Count)"
+          Write-Host "空文件:"
+          $files | Where-Object { $_.Length -eq 0 } | ForEach-Object { Write-Host ("  - " + $_.Name) }
+          Write-Host ""
+          Get-Content (Join-Path $dir.FullName 'MANIFEST.md') -Encoding UTF8 | Select-Object -First 8 | Write-Host
+
       - name: 配置层 full 档
         shell: pwsh
         run: |
