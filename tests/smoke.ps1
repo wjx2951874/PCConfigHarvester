@@ -47,6 +47,7 @@ function Test-Case {
 . (Join-Path $Root 'lib/Collect-ControlDeep.ps1')
 . (Join-Path $Root 'lib/Collect-SystemDeep.ps1')
 . (Join-Path $Root 'lib/Collect-NetworkMore.ps1')
+. (Join-Path $Root 'lib/Collect-Payload.ps1')
 
 Write-Host ''
 Write-Host 'schoolwjs 采集器 · 冒烟测试' -ForegroundColor Cyan
@@ -251,6 +252,16 @@ Test-Case '产品密钥解码算法能跑' {
     for ($i = 0; $i -lt 164; $i++) { $bytes[$i] = 0 }
     $k = ConvertFrom-DigitalProductId -Bytes $bytes
     ($k.Length -eq 29 -and $k.Substring(5,1) -eq '-')
+}
+
+Test-Case 'Payload: 过滤系统目录' { -not (Test-PayloadLocationAllowed -Path $env:SystemRoot) }
+Test-Case 'Payload: 过滤空路径' { -not (Test-PayloadLocationAllowed -Path '') }
+Test-Case 'Payload: 文件名消毒去掉冒号' {
+    $n = Get-SafeZipName -Name 'a:b' -Version '' -Index 1
+    ($n -notmatch ':')
+}
+Test-Case 'Payload: 文件名带序号' {
+    (Get-SafeZipName -Name 'x' -Version '' -Index 7) -like '007_*'
 }
 
 Write-Host ''

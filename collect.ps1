@@ -75,6 +75,7 @@ $script:HarvesterRoot = $ScriptRoot
 . (Join-Path $LibDir 'Collect-ControlDeep.ps1')
 . (Join-Path $LibDir 'Collect-SystemDeep.ps1')
 . (Join-Path $LibDir 'Collect-NetworkMore.ps1')
+. (Join-Path $LibDir 'Collect-Payload.ps1')
 . (Join-Path $LibDir 'Collect-Config.ps1')
 . (Join-Path $LibDir 'Upload.ps1')
 
@@ -172,6 +173,11 @@ $script:TreeBudgetSeconds = if ($Mode -eq 'full') { 600 } else { 15 }
 # 配置内容层单次最多收多少个配置文件。放宽到 3000 后原始体积可能几十 MB，
 # 压完仍在可接受范围，30 分钟窗口扛得住。
 $script:MaxConfigFiles = if ($Mode -eq 'full') { 3000 } else { 600 }
+
+# 软件载荷总预算（MB）。0 表示不打包软件本体。
+# 机房机器上 VS/Adobe 这类目录动辄几 GB，必须有上限，否则 30 分钟窗口被吃光。
+$script:PayloadBudgetMB = if ($Mode -eq 'full') { 300 } else { 0 }
+$script:PayloadMaxPerPackageMB = 200
 
 # ---------------------------------------------------------------- 任务表
 
@@ -323,7 +329,11 @@ if ($Mode -eq 'full') {
         @{ Id='qos-policy';        File='qos-policy.txt';        Cat='网络追加'; Type='text'; Action={ Get-QosPolicyText } },
         @{ Id='netbios-config';    File='netbios-config.txt';    Cat='网络追加'; Type='text'; Action={ Get-NetBiosConfigText } },
         @{ Id='lmhosts';           File='lmhosts.txt';           Cat='网络追加'; Type='text'; Action={ Get-LmHostsText } },
-        @{ Id='dhcp-config';       File='dhcp-config.txt';       Cat='网络追加'; Type='text'; Action={ Get-DhcpConfigText } }
+        @{ Id='dhcp-config';       File='dhcp-config.txt';       Cat='网络追加'; Type='text'; Action={ Get-DhcpConfigText } },
+
+        # ---- 软件载荷：把软件本体打包带走（每个软件一个 zip）----
+        @{ Id='software-payload';  File='payload';                Cat='软件载荷'; Type='filelist'
+           Action={ Get-SoftwarePayload -SessionDir $sessionDir -BudgetMB $script:PayloadBudgetMB -MaxPerPackageMB $script:PayloadMaxPerPackageMB } }
     )
 
 }
@@ -483,6 +493,27 @@ if ($uploader -and $state.done.Count -gt 0) {
         $p = Join-Path $sessionDir $item.File
         if (-not (Test-Path -LiteralPath $p)) { continue }
 
+        # filelist（软件包目录）：逐个包补推，已在 uploaded 里的跳过
+        if ($item.Type -eq 'filelist') {
+            $inner = @()
+            try { $inner = @(Get-ChildItem -LiteralPath $p -File -ErrorAction SilentlyContinue) } catch { }
+            foreach ($f in $inner) {
+                $rel = '{0}/{1}' -f $item.File, $f.Name
+                if ($uploadedSet -contains $rel) { continue }
+                if (@($state.uploaded) -contains $rel) { continue }
+                $ok = Push-SingleFile -Uploader $uploader -LocalFile $f.FullName `
+                        -RemotePath ('{0}/{1}' -f $remotePrefix, $rel) `
+                        -Machine $identity.computer -Session $stamp
+                if ($ok) {
+                    $state.uploaded = @($state.uploaded) + $rel
+                    Save-State
+                    $pushedCount++
+                    $backfill++
+                }
+            }
+            continue
+        }
+
         $ok = Push-SingleFile -Uploader $uploader -LocalFile $p `
                 -RemotePath ('{0}/{1}' -f $remotePrefix, $item.File) `
                 -Machine $identity.computer -Session $stamp
@@ -501,11 +532,29 @@ if ($uploader -and $state.done.Count -gt 0) {
 
 foreach ($it in $items) {
     $target = Join-Path $sessionDir $it.File
+    $listFiles = @()
 
     if ($state.done -contains $it.Id -and (Test-Path -LiteralPath $target)) {
-        Write-Log ("跳过（已完成）{0}" -f $it.File)
-        [void]$written.Add([PSCustomObject]@{ Id=$it.Id; File=$it.File; Cat=$it.Cat; Status='skipped' })
-        continue
+        # filelist 是目录：只有当目录里每个文件都已在 uploaded 里，才算真的完成。
+        # 否则说明上次有包没传上去，必须重走一遍把缺的补推。
+        $canSkip = $true
+        if ($it.Type -eq 'filelist') {
+            $pending = @()
+            try {
+                $pending = @(Get-ChildItem -LiteralPath $target -File -ErrorAction SilentlyContinue |
+                             Where-Object { @($state.uploaded) -notcontains ($it.File + '/' + $_.Name) })
+            }
+            catch { }
+            if ($pending.Count -gt 0) {
+                $canSkip = $false
+                Write-Log ("续传：{0} 还有 {1} 个包没送达，继续补推" -f $it.File, $pending.Count) -Level WARN
+            }
+        }
+        if ($canSkip) {
+            Write-Log ("跳过（已完成）{0}" -f $it.File)
+            [void]$written.Add([PSCustomObject]@{ Id=$it.Id; File=$it.File; Cat=$it.Cat; Status='skipped' })
+            continue
+        }
     }
 
     Write-Log ("[{0}/{1}] {2}" -f ($written.Count + 1), $items.Count, $it.File) -Level STEP
@@ -562,22 +611,62 @@ foreach ($it in $items) {
                     $target = $p
                 }
             }
+            'filelist' {
+                # Action 返回一组文件（软件包）。target 指向它所在的目录。
+                $target = Join-Path $sessionDir $it.File
+                $listFiles = @($data | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+                if ($listFiles.Count -eq 0) {
+                    try { Initialize-Directory -Path $target | Out-Null } catch { }
+                    Write-Log ("    {0} 无内容（未生成软件包）" -f $it.File) -Level WARN
+                }
+                else {
+                    Write-Log ("    {0}：{1} 个包待送达" -f $it.File, $listFiles.Count)
+                }
+            }
         }
         $state.done = @($state.done) + $it.Id
         Save-State
 
         # 采完一项立刻送走：即使下一秒被老师杀掉，这一项也已到服务器
         if ($uploader) {
-            $ok = Push-SingleFile -Uploader $uploader -LocalFile $target `
-                    -RemotePath ('{0}/{1}' -f $remotePrefix, $it.File) `
-                    -Machine $identity.computer -Session $stamp
-            if ($ok) {
-                $pushedCount++
-                if (@($state.uploaded) -notcontains $it.File) {
-                    $state.uploaded = @($state.uploaded) + $it.File
-                    Save-State
+            if ($it.Type -eq 'filelist') {
+                # 每个软件包单独上传、单独记账：中断后已传的不会再传。
+                foreach ($lf in $listFiles) {
+                    $leaf = Split-Path -Leaf $lf
+                    $rel = '{0}/{1}' -f $it.File, $leaf
+                    if (@($state.uploaded) -contains $rel) {
+                        Write-Log ('    - 已传过 {0}' -f $leaf)
+                        continue
+                    }
+                    $sz = 0
+                    try { $sz = (Get-Item -LiteralPath $lf).Length } catch { }
+                    Write-Log ('    ↑ 上传 {0}（{1}）' -f $leaf, (Format-Bytes $sz))
+                    $ok = Push-SingleFile -Uploader $uploader -LocalFile $lf `
+                            -RemotePath ('{0}/{1}' -f $remotePrefix, $rel) `
+                            -Machine $identity.computer -Session $stamp
+                    if ($ok) {
+                        $pushedCount++
+                        $state.uploaded = @($state.uploaded) + $rel
+                        Save-State
+                        Write-Log ('    ↑ 已送达 {0}' -f $leaf) -Level OK
+                    }
+                    else {
+                        Write-Log ('    × 未送达 {0}（下次启动会补）' -f $leaf) -Level WARN
+                    }
                 }
-                Write-Log ('    ↑ 已送达 {0}' -f $it.File) -Level OK
+            }
+            else {
+                $ok = Push-SingleFile -Uploader $uploader -LocalFile $target `
+                        -RemotePath ('{0}/{1}' -f $remotePrefix, $it.File) `
+                        -Machine $identity.computer -Session $stamp
+                if ($ok) {
+                    $pushedCount++
+                    if (@($state.uploaded) -notcontains $it.File) {
+                        $state.uploaded = @($state.uploaded) + $it.File
+                        Save-State
+                    }
+                    Write-Log ('    ↑ 已送达 {0}' -f $it.File) -Level OK
+                }
             }
         }
 
@@ -712,10 +801,30 @@ if ($Upload) {
 
 # 定状态。这决定下次启动会不会把这个会话捡起来接着跑：
 #   还在缺东西 -> collected，下次自动补；全都齐了 -> complete，下次开新会话
+# 完成判定按「每一项都送达」来算，而不是比数量。
+# 软件载荷一项对应多个包，用数量比会把没传完的会话误判成 complete。
 $allDelivered = $false
 if ($Upload -and $uploader -and $okCount -gt 0) {
-    $delivered = @($state.uploaded).Count
-    $allDelivered = ($delivered -ge $okCount)
+    $allDelivered = $true
+    foreach ($doneId in $state.done) {
+        $doneItem = $items | Where-Object { $_.Id -eq $doneId } | Select-Object -First 1
+        if (-not $doneItem) { continue }
+        if ($doneItem.Type -eq 'filelist') {
+            $dir = Join-Path $sessionDir $doneItem.File
+            $pkgs = @()
+            try { $pkgs = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue) } catch { }
+            foreach ($pk in $pkgs) {
+                if (@($state.uploaded) -notcontains ($doneItem.File + '/' + $pk.Name)) {
+                    $allDelivered = $false
+                    break
+                }
+            }
+        }
+        elseif (@($state.uploaded) -notcontains $doneItem.File) {
+            $allDelivered = $false
+        }
+        if (-not $allDelivered) { break }
+    }
 }
 
 if (-not $Upload) {

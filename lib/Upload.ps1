@@ -184,8 +184,15 @@ function Push-CosFile {
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.Method = 'PUT'
     $req.ContentType = 'application/octet-stream'
-    $req.Timeout = 120000
-    $req.ReadWriteTimeout = 120000
+    # 超时按体积算：小文件 120 秒够，几百兆的软件包必须放开，
+    # 否则慢网上一定在传完之前断掉。按 300 KB/s 的下限估时，留足余量。
+    $sizeBytes = 0
+    try { $sizeBytes = (Get-Item -LiteralPath $LocalFile).Length } catch { }
+    $sizeMB = [math]::Ceiling($sizeBytes / 1MB)
+    $timeoutMs = [int][math]::Max(120000, ($sizeMB * 4000))
+    if ($timeoutMs -gt 1800000) { $timeoutMs = 1800000 }
+    $req.Timeout = $timeoutMs
+    $req.ReadWriteTimeout = $timeoutMs
     $req.Headers.Add('Authorization', $auth)
 
     $fs = [System.IO.File]::OpenRead($LocalFile)
