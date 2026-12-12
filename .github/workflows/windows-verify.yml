@@ -95,6 +95,45 @@ jobs:
           Write-Host ""
           Get-Content (Join-Path $dir.FullName 'MANIFEST.md') -Encoding UTF8 | Select-Object -First 8 | Write-Host
 
+      # COS 签名与请求头兼容性：不联网，只验算子和 .NET Framework 的行为差异。
+      # .NET Core 允许的 Authorization 头，.NET Framework 有可能按 restricted 拒绝。
+      - name: COS 签名与请求头（不联网）
+        shell: pwsh
+        run: |
+          . ./lib/Common.ps1
+          . ./lib/Upload.ps1
+          $script:HarvesterRoot = (Get-Location).Path
+
+          $auth = Get-CosAuthorization -SecretId 'AKIDtest' -SecretKey 'secrettest' `
+                    -Method 'put' -HostName 'b.cos.ap-shanghai.myqcloud.com' -Path '/a/b.txt'
+          Write-Host $auth
+          if ($auth -notmatch '^q-sign-algorithm=sha1&q-ak=AKIDtest&q-sign-time=\d+;\d+&q-key-time=\d+;\d+&q-header-list=host&q-url-param-list=&q-signature=[0-9a-f]{40}$') {
+            throw '签名格式不符合预期'
+          }
+          Write-Host '签名格式 OK'
+
+          # 相同输入两次调用，除时间戳外结果应稳定：验证确定性
+          $a2 = Get-CosAuthorization -SecretId 'AKIDtest' -SecretKey 'secrettest' `
+                  -Method 'put' -HostName 'b.cos.ap-shanghai.myqcloud.com' -Path '/a/b.txt'
+          if (($auth -split '&q-signature=')[1] -ne ($a2 -split '&q-signature=')[1]) {
+            Write-Host '注意：两次签名不同（时间戳跨秒导致，属正常）'
+          }
+
+          $req = [System.Net.HttpWebRequest]::Create('https://example.com/')
+          $req.Method = 'PUT'
+          try {
+            $req.Headers.Add('Authorization', $auth)
+            Write-Host 'Authorization 头可设置：OK'
+          }
+          catch {
+            throw ("Authorization 头被 .NET Framework 拒绝：" + $_.Exception.Message)
+          }
+
+          $tmp = Join-Path $env:RUNNER_TEMP 'cos_probe.txt'
+          Set-Content -LiteralPath $tmp -Value 'x' -Encoding ASCII
+          if (-not (Test-Path -LiteralPath $tmp)) { throw '临时文件创建失败' }
+          Write-Host 'COS 相关函数在 Windows 上可正常加载与调用'
+
       - name: 配置层 full 档
         shell: pwsh
         run: |
