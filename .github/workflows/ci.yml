@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 语法解析
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem . -Filter *.ps1 -Recurse | ForEach-Object {
+            $e = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e)
+            if ($e -and $e.Count -gt 0) {
+              $bad++
+              Write-Host "== $($_.Name) =="
+              $e | Select-Object -First 5 | ForEach-Object {
+                Write-Host ("  L{0}: {1}" -f $_.Extent.StartLineNumber, $_.Message)
+              }
+            }
+          }
+          if ($bad -gt 0) { throw "语法错误：$bad 个文件" }
+          Write-Host "语法检查通过"
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $r = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          if ($r.Count -gt 0) {
+            $r | Format-Table Severity, ScriptName, Line, RuleName, Message -AutoSize | Out-String | Write-Host
+            throw "静态分析发现 $($r.Count) 个问题"
+          }
+          Write-Host "静态分析通过"
+
+      - name: 冒烟测试
+        shell: pwsh
+        run: |
+          ./tests/smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw "冒烟测试未通过" }

@@ -1,0 +1,106 @@
+name: Windows 实机验证
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 运行器环境
+        shell: pwsh
+        run: |
+          Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          try { Write-Host "Caption: $((Get-CimInstance Win32_OperatingSystem).Caption)" } catch { Write-Host "CIM 不可用" }
+          $admin = (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Host "管理员: $admin"
+
+      - name: 采集 fast 档
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'harvest'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./collect.ps1 -Mode fast -Fresh -OutDir $out
+          Write-Host "退出码: $LASTEXITCODE"
+
+      - name: 产出概览
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'harvest'
+          $dir = Get-ChildItem $out -Directory -Filter 'data_*' | Select-Object -First 1
+          if (-not $dir) { throw "没有生成任何 data_* 目录" }
+          Write-Host "输出目录: $($dir.Name)"
+          $files = Get-ChildItem $dir.FullName -File
+          Write-Host "文件总数: $($files.Count)"
+          Write-Host "非空文件: $(($files | Where-Object { $_.Length -gt 0 }).Count)"
+          Write-Host ""
+          Write-Host "空文件清单:"
+          $files | Where-Object { $_.Length -eq 0 } | ForEach-Object { Write-Host ("  - " + $_.Name) }
+
+      - name: MANIFEST 全文
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'harvest'
+          $dir = Get-ChildItem $out -Directory -Filter 'data_*' | Select-Object -First 1
+          Get-Content (Join-Path $dir.FullName 'MANIFEST.md') -Encoding UTF8 | Write-Host
+
+      - name: 内容抽样
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'harvest'
+          $dir = Get-ChildItem $out -Directory -Filter 'data_*' | Select-Object -First 1
+          $d = $dir.FullName
+
+          Write-Host "===== installed-programs.csv (前 8 行) ====="
+          Get-Content (Join-Path $d 'installed-programs.csv') -TotalCount 8 -Encoding UTF8 | Write-Host
+
+          Write-Host "`n===== services.csv (前 5 行) ====="
+          Get-Content (Join-Path $d 'services.csv') -TotalCount 5 -Encoding UTF8 | Write-Host
+
+          Write-Host "`n===== processes.csv (前 5 行) ====="
+          Get-Content (Join-Path $d 'processes.csv') -TotalCount 5 -Encoding UTF8 | Write-Host
+
+          Write-Host "`n===== system-info.txt (前 40 行) ====="
+          Get-Content (Join-Path $d 'system-info.txt') -TotalCount 40 -Encoding UTF8 | Write-Host
+
+          Write-Host "`n===== drivers.csv (前 3 行) ====="
+          Get-Content (Join-Path $d 'drivers.csv') -TotalCount 3 -Encoding UTF8 | Write-Host
+
+          Write-Host "`n===== netstat-all.txt (前 8 行) ====="
+          Get-Content (Join-Path $d 'netstat-all.txt') -TotalCount 8 -Encoding UTF8 | Write-Host
+
+          Write-Host "`n===== events-error-24h.csv (前 5 行) ====="
+          Get-Content (Join-Path $d 'events-error-24h.csv') -TotalCount 5 -Encoding UTF8 | Write-Host
+
+      - name: 配置层 full 档
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'harvest_full'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./collect.ps1 -Mode full -Fresh -OutDir $out
+          $dir = Get-ChildItem $out -Directory -Filter 'data_*' | Select-Object -First 1
+          if (-not $dir) { throw "full 档没有产出" }
+          $d = $dir.FullName
+          foreach ($n in @('registry-hkcu-software.csv','registry-hklm-software.csv','config-files-index.csv')) {
+            $p = Join-Path $d $n
+            if (Test-Path $p) {
+              $lines = (Get-Content $p -Encoding UTF8 | Measure-Object -Line).Lines
+              Write-Host ("{0}: {1} 行, {2} 字节" -f $n, $lines, (Get-Item $p).Length)
+            } else {
+              Write-Host ("{0}: 未生成" -f $n)
+            }
+          }
+          $zip = Join-Path $d 'config-files.zip'
+          if (Test-Path $zip) { Write-Host ("config-files.zip: " + (Get-Item $zip).Length + " 字节") }
+          Write-Host "`n--- 注册表样本（前 6 行）---"
+          Get-Content (Join-Path $d 'registry-hkcu-software.csv') -TotalCount 6 -Encoding UTF8 | Write-Host
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvest-output
+          path: ${{ runner.temp }}/harvest*

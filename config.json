@@ -1,0 +1,46 @@
+{
+  "_说明": "targets 按顺序探测，第一个可达的生效。token 建议放环境变量，不要写进本文件。",
+  "_环境变量示例": "setx GH_TOKEN \"ghp_xxx\"",
+
+  "targets": [
+    {
+      "type": "github",
+      "owner": "wjx2951874",
+      "repo": "schoolwjs",
+      "branch": "main",
+      "pathPrefix": "data",
+      "tokenEnv": "GH_TOKEN",
+      "_备注": "走 443 端口，最容易被学校网络放行；需要 token 有 repo 写权限"
+    },
+
+    {
+      "type": "http",
+      "url": "https://your-domain.example.com",
+      "token": "",
+      "tokenEnv": "HARVEST_TOKEN",
+      "_备注": "配合 server/receiver.py 自建，POST /api/upload"
+    },
+
+    {
+      "type": "rclone",
+      "remote": "r2:schoolwjs",
+      "_备注": "需先 rclone config 配好 remote，可覆盖 R2 / S3 / WebDAV / 网盘"
+    },
+
+    {
+      "type": "scp",
+      "host": "1.2.3.4",
+      "user": "root",
+      "port": 22,
+      "key": "C:\\Users\\Administrator\\.ssh\\id_rsa",
+      "remotePath": "/data/schoolwjs",
+      "_备注": "依赖 Windows 自带 OpenSSH 客户端"
+    }
+  ],
+
+  "collect": {
+    "defaultMode": "fast",
+    "maxFilesFast": 1200,
+    "maxFilesFull": 8000
+  }
+}

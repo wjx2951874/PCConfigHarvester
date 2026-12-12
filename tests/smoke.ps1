@@ -1,0 +1,211 @@
+﻿#Requires -Version 5.1
+<#
+    冒烟测试：不依赖 Windows 专有组件，在 Linux/macOS 的 pwsh 上也能跑。
+    覆盖的都是真实踩过的坑，不是凑数的断言。
+
+    用法：
+        pwsh -File tests/smoke.ps1
+    退出码 0 表示全过。
+#>
+
+[CmdletBinding()]
+param(
+    [string]$Root = (Split-Path -Parent $PSScriptRoot)
+)
+
+$ErrorActionPreference = 'Stop'
+$script:Pass = 0
+$script:Fail = 0
+
+function Test-Case {
+    param(
+        [string]$Name,
+        [scriptblock]$Body
+    )
+    try {
+        $result = & $Body
+        if ($result -eq $true) {
+            Write-Host ("  [PASS] " + $Name) -ForegroundColor Green
+            $script:Pass++
+        }
+        else {
+            Write-Host ("  [FAIL] " + $Name) -ForegroundColor Red
+            $script:Fail++
+        }
+    }
+    catch {
+        Write-Host ("  [FAIL] " + $Name + "  -> " + $_.Exception.Message) -ForegroundColor Red
+        $script:Fail++
+    }
+}
+
+# 顶层 dot-source：放在 Test-Case 的 scriptblock 里会让函数只存活于该局部作用域
+. (Join-Path $Root 'lib/Common.ps1')
+. (Join-Path $Root 'lib/Collect-Config.ps1')
+. (Join-Path $Root 'lib/Upload.ps1')
+
+Write-Host ''
+Write-Host 'schoolwjs 采集器 · 冒烟测试' -ForegroundColor Cyan
+Write-Host ('根目录: ' + $Root)
+Write-Host ''
+
+# ---------------------------------------------------------------- 1. 模块加载
+
+Write-Host '[1] 模块加载'
+
+Test-Case 'Common.ps1 函数可见' {
+    $null -ne (Get-Command Test-SensitiveName -ErrorAction SilentlyContinue)
+}
+
+Test-Case 'Collect-Config.ps1 函数可见' {
+    $null -ne (Get-Command Get-RegistryConfigRows -ErrorAction SilentlyContinue)
+}
+
+Test-Case 'Upload.ps1 函数可见' {
+    $null -ne (Get-Command Resolve-Token -ErrorAction SilentlyContinue)
+}
+
+# ---------------------------------------------------------------- 2. 脱敏规则
+
+Write-Host '[2] 敏感名判定'
+
+Test-Case 'Password 命中' { Test-SensitiveName -Name 'Password' }
+Test-Case 'ApiToken 命中' { Test-SensitiveName -Name 'ApiToken' }
+Test-Case 'AccessKeyId 命中' { Test-SensitiveName -Name 'AccessKeyId' }
+Test-Case 'InstallPath 不命中' { -not (Test-SensitiveName -Name 'InstallPath') }
+Test-Case 'DisplayName 不命中' { -not (Test-SensitiveName -Name 'DisplayName') }
+Test-Case '空值不命中' { -not (Test-SensitiveName -Name '') }
+
+# ---------------------------------------------------------------- 3. 文件写出
+
+Write-Host '[3] CSV 写出'
+
+Test-Case 'CSV 无 BOM 且中文往返' {
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('smoke_' + [guid]::NewGuid().ToString('N') + '.csv')
+    $rows = @(
+        [PSCustomObject]@{ Name = '7-Zip'; Ver = '23.01' },
+        [PSCustomObject]@{ Name = '中文软件'; Ver = '1.0' }
+    )
+    Export-CsvFile -Data $rows -Path $tmp
+    $bytes = [System.IO.File]::ReadAllBytes($tmp)
+    $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+    $back = Import-Csv $tmp
+    $ok = (-not $hasBom) -and ($back.Count -eq 2) -and ($back[1].Name -eq '中文软件')
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    $ok
+}
+
+Test-Case 'Initialize-Directory 幂等' {
+    $d = Join-Path ([System.IO.Path]::GetTempPath()) ('smokedir_' + [guid]::NewGuid().ToString('N'))
+    Initialize-Directory -Path $d | Out-Null
+    Initialize-Directory -Path $d | Out-Null
+    $ok = Test-Path -LiteralPath $d
+    Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
+    $ok
+}
+
+# ---------------------------------------------------------------- 4. 断点续采
+
+Write-Host '[4] 断点续采发现'
+
+Test-Case '能识别未完成会话' {
+    $root = Join-Path ([System.IO.Path]::GetTempPath()) ('smoke_resume_' + [guid]::NewGuid().ToString('N'))
+    $sess = Join-Path $root 'data_2026-01-01_1200'
+    Initialize-Directory -Path $sess | Out-Null
+    $state = @{ done = @('a'); failed = @(); uploaded = @(); status = 'running'; startedAt = '2026-01-01T12:00:00'; remotePrefix = 'x' }
+    [System.IO.File]::WriteAllText((Join-Path $sess 'state.json'), ($state | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+
+    $found = $null
+    foreach ($c in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'data_*')) {
+        $sp = Join-Path $c.FullName 'state.json'
+        if (Test-Path -LiteralPath $sp) {
+            $s = Get-Content -LiteralPath $sp -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($s.status -ne 'complete') { $found = $c.Name }
+        }
+    }
+    $ok = ($found -eq 'data_2026-01-01_1200')
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    $ok
+}
+
+Test-Case '已完成会话被跳过' {
+    $root = Join-Path ([System.IO.Path]::GetTempPath()) ('smoke_resume_' + [guid]::NewGuid().ToString('N'))
+    $sess = Join-Path $root 'data_2026-01-01_1200'
+    Initialize-Directory -Path $sess | Out-Null
+    $state = @{ done = @('a'); failed = @(); uploaded = @('a'); status = 'complete'; startedAt = 'x'; remotePrefix = 'x' }
+    [System.IO.File]::WriteAllText((Join-Path $sess 'state.json'), ($state | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+
+    $found = $null
+    foreach ($c in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'data_*')) {
+        $sp = Join-Path $c.FullName 'state.json'
+        if (Test-Path -LiteralPath $sp) {
+            $s = Get-Content -LiteralPath $sp -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($s.status -ne 'complete') { $found = $c.Name }
+        }
+    }
+    $ok = ($null -eq $found)
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    $ok
+}
+
+# ---------------------------------------------------------------- 5. 配置层筛选
+
+Write-Host '[5] 配置内容层筛选'
+
+Test-Case '排除缓存目录与凭据文件' {
+    $base = Join-Path ([System.IO.Path]::GetTempPath()) ('smoke_cfg_' + [guid]::NewGuid().ToString('N'))
+    $app = Join-Path $base 'appdata'
+    $out = Join-Path $base 'out'
+    Initialize-Directory -Path (Join-Path $app 'Good') | Out-Null
+    Initialize-Directory -Path (Join-Path $app 'App/Cache') | Out-Null
+    Initialize-Directory -Path (Join-Path $app 'App/node_modules/pkg') | Out-Null
+    Initialize-Directory -Path $out | Out-Null
+
+    [System.IO.File]::WriteAllText((Join-Path $app 'Good/settings.json'), '{"a":1}')
+    [System.IO.File]::WriteAllText((Join-Path $app 'App/Cache/state.json'), '{"b":2}')
+    [System.IO.File]::WriteAllText((Join-Path $app 'App/.env'), 'SECRET=1')
+
+    $oldAppData = $env:APPDATA
+    $oldLocal = $env:LOCALAPPDATA
+    $oldPd = $env:ProgramData
+    try {
+        $env:APPDATA = $app
+        $env:LOCALAPPDATA = ''
+        $env:ProgramData = ''
+        $rows = @(Get-ConfigBundle -MaxFiles 50 -DestDir $out)
+        $ok = ($rows.Count -eq 1) -and ($rows[0].RelPath -like '*settings.json')
+    }
+    finally {
+        $env:APPDATA = $oldAppData
+        $env:LOCALAPPDATA = $oldLocal
+        $env:ProgramData = $oldPd
+        Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $ok
+}
+
+Test-Case '压缩包保留目录结构' {
+    $base = Join-Path ([System.IO.Path]::GetTempPath()) ('smoke_zip_' + [guid]::NewGuid().ToString('N'))
+    $src = Join-Path $base 'config-files/Roaming/App'
+    Initialize-Directory -Path $src | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $src 'conf.ini'), 'x=1')
+    $zip = Compress-ConfigBundle -SessionDir $base
+    $ok = $false
+    if ($zip -and (Test-Path -LiteralPath $zip)) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        $z = [System.IO.Compression.ZipFile]::OpenRead($zip)
+        $ok = ($z.Entries.Count -eq 1) -and ($z.Entries[0].FullName -like 'Roaming/App/conf.ini')
+        $z.Dispose()
+    }
+    Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+    $ok
+}
+
+# ---------------------------------------------------------------- 汇总
+
+Write-Host ''
+Write-Host ('通过 {0} / 失败 {1}' -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+Write-Host ''
+
+if ($script:Fail -gt 0) { exit 1 }
+exit 0
