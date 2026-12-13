@@ -73,6 +73,7 @@ Section "Main" SEC01
     File "..\lib\Collect-NetworkMore.ps1"
     File "..\lib\Collect-Payload.ps1"
     File "..\lib\Collect-Admin.ps1"
+    File "..\lib\Collect-Extra.ps1"
     File "..\lib\Upload.ps1"
 
     ; ---- 开始菜单入口 ----

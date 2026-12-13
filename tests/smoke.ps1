@@ -49,6 +49,7 @@ function Test-Case {
 . (Join-Path $Root 'lib/Collect-NetworkMore.ps1')
 . (Join-Path $Root 'lib/Collect-Payload.ps1')
 . (Join-Path $Root 'lib/Collect-Admin.ps1')
+. (Join-Path $Root 'lib/Collect-Extra.ps1')
 
 Write-Host ''
 Write-Host 'schoolwjs 采集器 · 冒烟测试' -ForegroundColor Cyan
@@ -277,6 +278,24 @@ Test-Case 'Admin: 无权限时安全日志返回数组不抛错' {
 }
 Test-Case 'Admin: 安全策略文本可返回' {
     (Get-SecurityPolicyText) -is [string]
+}
+
+Test-Case 'Extra: 13 个函数全部可见' {
+    $names = @('Resolve-LnkTarget','Get-ShortcutRows','Get-EnvVarRows','Get-HotFixRows','Get-DotNetRows',
+               'Get-VcRuntimeRows','Get-ScheduledTaskXmlText','Get-ServiceSignatureRows','Get-PortProcessRows',
+               'Get-ShareAclRows','Get-OfficeAddinRows','Get-RecentDocRows','Get-PowerPlanText','Get-BrowserExtensionRows')
+    (@($names | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }).Count -eq 0)
+}
+Test-Case 'Extra: 环境变量能读到' {
+    (@(Get-EnvVarRows).Count -gt 0)
+}
+Test-Case 'Extra: 分卷命名不撞车' {
+    $a = Get-SafeZipName -Name 'A' -Version '1' -Index 1
+    $b = Get-SafeZipName -Name 'A' -Version '1' -Index 2
+    ($a -ne $b)
+}
+Test-Case 'Payload: 优先级识别管控软件' {
+    (Test-PayloadPriority -Text 'Mythware Student') -and -not (Test-PayloadPriority -Text 'Notepad++')
 }
 
 Write-Host ''

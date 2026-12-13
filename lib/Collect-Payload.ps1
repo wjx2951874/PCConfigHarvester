@@ -90,89 +90,234 @@ function Get-SafeZipName {
     return ('{0:D3}_{1}.zip' -f $Index, $s)
 }
 
-function Get-SoftwarePayload {
-    param(
-        [string]$SessionDir,
-        [int]$BudgetMB = 300,
-        [int]$MaxPerPackageMB = 200
-    )
-    $result = New-Object System.Collections.ArrayList
-    if ($BudgetMB -le 0) { return $result }
+# 管控/教学软件：用户最关心，预算再紧也优先打包
+$script:PayloadPriorityKeywords = @(
+    'Mythware', '极域', 'TopDomain', 'StudentMain', 'STUDSRV', 'MasterHelper',
+    'Seewo', '希沃', 'Easi', 'guesttool',
+    'TightVNC', 'tvnserver', 'NetSupport', 'Veyon', 'iTALC', 'LanStar', 'Netop',
+    'Radmin', 'TeamViewer', 'AnyDesk', 'Sunlogin', 'ToDesk', '向日葵',
+    'DeepFreeze', 'Shadow', '冰点', 'Ruijie', '锐捷', 'H3C', 'Sangfor', '深信服'
+)
 
-    $payloadDir = Join-Path $SessionDir 'payload'
-    try { Initialize-Directory -Path $payloadDir | Out-Null } catch { }
-
-    # 增量：上一次已经打好的包直接复用，不重复压缩（被打断后再跑很快）
-    $existing = @()
-    try { $existing = @(Get-ChildItem -LiteralPath $payloadDir -Filter '*.zip' -File -ErrorAction SilentlyContinue) } catch { }
-    if ($existing.Count -gt 0) {
-        Write-Log ("软件载荷：复用上次已打包的 {0} 个文件" -f $existing.Count)
-        foreach ($e in $existing) { [void]$result.Add($e.FullName) }
-        return $result
+function Test-PayloadPriority {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    foreach ($k in $script:PayloadPriorityKeywords) {
+        if ($Text -like ('*' + $k + '*')) { return $true }
     }
+    return $false
+}
 
-    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+function Get-PayloadFileList {
+    # 递归列文件。跳过超大单文件（录屏、镜像）和重解析点（防止符号链接死循环）
+    param([string]$Root, [long]$MaxSingleFileBytes = 100MB)
 
-    $entries = @()
-    try { $entries = @(Get-UninstallEntries) } catch {
-        Add-HarvestError -Stage 'software-payload' -Message ('读取卸载信息失败: ' + $_.Exception.Message)
-        return $result
-    }
+    $out = New-Object System.Collections.ArrayList
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Root)
 
-    # 去重 + 过滤
-    $seen = @{}
-    $cands = New-Object System.Collections.ArrayList
-    foreach ($e in $entries) {
-        if (-not (Test-PayloadLocationAllowed -Path $e.Location)) { continue }
-        $key = $e.Location.ToLower()
-        if ($seen.ContainsKey($key)) { continue }
-        $seen[$key] = $true
-        [void]$cands.Add($e)
-    }
-
-    # 体积靠估算值先粗排，避免对大目录做全量遍历
-    $cands = @($cands | Sort-Object { if ($_.EstimatedSizeKB) { [int]$_.EstimatedSizeKB } else { 0 } } -Descending)
-
-    $budgetBytes = [int64]$BudgetMB * 1MB
-    $perPkgBytes = [int64]$MaxPerPackageMB * 1MB
-    $used = [int64]0
-    $index = 0
-
-    foreach ($c in $cands) {
-        if ($used -ge $budgetBytes) {
-            Write-Log ("软件载荷：已达到 {0} MB 预算，后续不再打包" -f $BudgetMB) -Level WARN
-            break
-        }
-        $size = [int64]0
-        try { $size = [int64](Get-DirSizeBytes -Path $c.Location) } catch { continue }
-        if ($size -le 0) { continue }
-        if ($size -gt $perPkgBytes) {
-            Write-Log ("    跳过 {0}：{1} 超过单包上限 {2} MB" -f $c.Name, (Format-Bytes $size), $MaxPerPackageMB)
-            continue
-        }
-        if (($used + $size) -gt $budgetBytes) {
-            Write-Log ("    跳过 {0}：{1} 会超出总预算" -f $c.Name, (Format-Bytes $size))
-            continue
-        }
-
-        $index++
-        $zipName = Get-SafeZipName -Name $c.Name -Version $c.Version -Index $index
-        $zipPath = Join-Path $payloadDir $zipName
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
         try {
-            [System.IO.Compression.ZipFile]::CreateFromDirectory(
-                $c.Location, $zipPath,
-                [System.IO.Compression.CompressionLevel]::Fastest, $false)
-            $zipSize = (Get-Item -LiteralPath $zipPath).Length
-            $used += $size
-            [void]$result.Add($zipPath)
-            Write-Log ("    打包 {0}  原始 {1} → zip {2}" -f $c.Name, (Format-Bytes $size), (Format-Bytes $zipSize))
+            foreach ($d in [System.IO.Directory]::EnumerateDirectories($cur)) {
+                try {
+                    $di = New-Object System.IO.DirectoryInfo($d)
+                    if (($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    $stack.Push($d)
+                }
+                catch { }
+            }
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($cur)) {
+                try {
+                    $fi = New-Object System.IO.FileInfo($f)
+                    if ($fi.Length -gt $MaxSingleFileBytes) { continue }
+                    [void]$out.Add($fi)
+                }
+                catch { }
+            }
         }
-        catch {
-            Add-HarvestError -Stage 'software-payload' -Message ('打包失败 ' + $c.Name + ': ' + $_.Exception.Message)
-            try { if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force } } catch { }
+        catch { }
+    }
+    return $out
+}
+
+function Close-PayloadChunk {
+    # 封卷：关掉 zip、改名、立刻推送。返回分卷路径。
+    param(
+        [hashtable]$Chunk,
+        [string]$Dir,
+        $Uploader,
+        [string]$RemotePrefix,
+        [hashtable]$State,
+        [string]$Machine,
+        [string]$Session,
+        [scriptblock]$OnPushed
+    )
+
+    if ($null -eq $Chunk.Archive) { return $null }
+
+    try { $Chunk.Archive.Dispose() } catch { }
+    try { $Chunk.Stream.Dispose() } catch { }
+    $Chunk.Archive = $null
+    $Chunk.Stream = $null
+    $Chunk.Size = 0
+
+    $final = Join-Path $Dir ('{0}_part{1:d3}.zip' -f $Chunk.Base, $Chunk.No)
+    try { [System.IO.File]::Move($Chunk.Tmp, $final, $true) } catch { }
+
+    if (-not $Uploader) { return $final }
+
+    $rel = 'payload/' + (Split-Path -Leaf $final)
+    if (@($State.uploaded) -contains $rel) { return $final }
+
+    $ok = Push-SingleFile -Uploader $Uploader -LocalFile $final `
+            -RemotePath ('{0}/{1}' -f $RemotePrefix, $rel) `
+            -Machine $Machine -Session $Session
+    if ($ok) {
+        $State.uploaded = @($State.uploaded) + $rel
+        if ($OnPushed) { & $OnPushed }
+    }
+    return $final
+}
+
+function Export-SoftwarePayloadStreaming {
+    <#
+    流式分卷上传软件本体。
+
+    边打边传：每攒够 ChunkMB 就封一个标准 zip 立刻推走。
+    老师中途关掉，最多丢最后一片；已传的分卷下次直接跳过。
+
+    每个分卷都是独立可解压的 zip，7-Zip / 资源管理器都能打开。
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        $Uploader,
+        [string]$RemotePrefix,
+        [hashtable]$State,
+        [string]$Machine,
+        [string]$Session,
+        [int]$BudgetMB = 300,
+        [int]$ChunkMB = 8,
+        [scriptblock]$OnPushed
+    )
+
+    $result = [PSCustomObject]@{
+        Packages = 0
+        Chunks   = 0
+        Pushed   = 0
+        Bytes    = [long]0
+        Skipped  = @()
+    }
+
+    $budgetBytes = [long]$BudgetMB * 1MB
+    if ($budgetBytes -le 0) { return $result }
+    if (-not (Test-Path -LiteralPath $Dir)) { Initialize-Directory -Path $Dir | Out-Null }
+
+    $all = @()
+    try { $all = @(Get-UninstallEntries) } catch { }
+
+    $cand = @()
+    foreach ($e in $all) {
+        $loc = [string]$e.InstallLocation
+        if ([string]::IsNullOrWhiteSpace($loc)) { continue }
+        if (-not (Test-Path -LiteralPath $loc)) { continue }
+        if (-not (Test-PayloadLocationAllowed -Path $loc)) { continue }
+        $cand += [PSCustomObject]@{
+            Name     = [string]$e.DisplayName
+            Version  = [string]$e.DisplayVersion
+            Location = $loc
+            Priority = (Test-PayloadPriority -Text ($e.DisplayName + ' ' + $loc))
+            Size     = [long]$e.EstimatedSize
         }
     }
 
-    Write-Log ("软件载荷：共 {0} 个包，原始合计 {1}" -f $result.Count, (Format-Bytes $used))
+    # 管控软件优先，其次按占用大小
+    $cand = @($cand | Sort-Object -Property @{ Expression = { $_.Priority }; Descending = $true },
+                                            @{ Expression = { $_.Size }; Descending = $true })
+
+    $chunkBytes = [long]$ChunkMB * 1MB
+    $usedBytes = [long]0
+    $pkgIndex = 0
+
+    foreach ($c in $cand) {
+        if ($usedBytes -ge $budgetBytes) {
+            $result.Skipped += ('{0}（预算已用尽）' -f $c.Name)
+            continue
+        }
+
+        $files = @(Get-PayloadFileList -Root $c.Location)
+        if ($files.Count -eq 0) { continue }
+
+        $pkgIndex++
+        $baseNoExt = [System.IO.Path]::GetFileNameWithoutExtension(
+                        (Get-SafeZipName -Name $c.Name -Version $c.Version -Index $pkgIndex))
+
+        $chunk = @{ Archive = $null; Stream = $null; Size = [long]0; No = 0; Tmp = $null; Base = $baseNoExt }
+        $pkgBytes = [long]0
+        $pkgChunks = 0
+        $pkgPushed = 0
+
+        foreach ($f in $files) {
+            if (($usedBytes + $f.Length) -gt $budgetBytes) { break }
+
+            # 当前卷快满了：先封卷推送
+            if ($null -ne $chunk.Archive -and ($chunk.Size + $f.Length) -gt $chunkBytes) {
+                $relPath = 'payload/' + (Split-Path -Leaf ((Close-PayloadChunk -Chunk $chunk -Dir $Dir `
+                                -Uploader $Uploader -RemotePrefix $RemotePrefix -State $State `
+                                -Machine $Machine -Session $Session -OnPushed $OnPushed)))
+                $pkgChunks++
+                if (@($State.uploaded) -contains $relPath) { $pkgPushed++ }
+            }
+
+            # 需要开新卷
+            if ($null -eq $chunk.Archive) {
+                $chunk.No++
+                $chunk.Tmp = Join-Path $Dir ('{0}_part{1:d3}.zip.tmp' -f $chunk.Base, $chunk.No)
+                $chunk.Stream = [System.IO.File]::Create($chunk.Tmp)
+                $chunk.Archive = New-Object System.IO.Compression.ZipArchive($chunk.Stream, [System.IO.Compression.ZipArchiveMode]::Create)
+                $chunk.Size = [long]0
+            }
+
+            $relName = $f.FullName.Substring($c.Location.Length).TrimStart('\', '/').Replace('\', '/')
+            if ([string]::IsNullOrWhiteSpace($relName)) { $relName = $f.Name }
+
+            try {
+                $entry = $chunk.Archive.CreateEntry($relName, [System.IO.Compression.CompressionLevel]::Fastest)
+                $es = $entry.Open()
+                $src = [System.IO.File]::OpenRead($f.FullName)
+                try { $src.CopyTo($es) } finally { $src.Dispose(); $es.Dispose() }
+                $chunk.Size += $f.Length
+                $pkgBytes += $f.Length
+                $usedBytes += $f.Length
+            }
+            catch {
+                # 文件被独占占用（dll 正在跑）是常态，跳过即可
+            }
+        }
+
+        # 封最后一卷
+        if ($null -ne $chunk.Archive) {
+            $relPath = 'payload/' + (Split-Path -Leaf ((Close-PayloadChunk -Chunk $chunk -Dir $Dir `
+                            -Uploader $Uploader -RemotePrefix $RemotePrefix -State $State `
+                            -Machine $Machine -Session $Session -OnPushed $OnPushed)))
+            $pkgChunks++
+            if (@($State.uploaded) -contains $relPath) { $pkgPushed++ }
+        }
+
+        if ($pkgChunks -gt 0) {
+            $result.Packages++
+            $result.Chunks += $pkgChunks
+            $result.Pushed += $pkgPushed
+            $result.Bytes += $pkgBytes
+            Write-Log ('    软件载荷：{0} → {1} 卷 / {2}，已送达 {3} 卷' -f `
+                        $c.Name, $pkgChunks, (Format-Bytes $pkgBytes), $pkgPushed)
+        }
+    }
+
+    Write-Log ('软件载荷：{0} 个软件 / {1} 个分卷 / 原始 {2} / 送达 {3} 卷' -f `
+                $result.Packages, $result.Chunks, (Format-Bytes $result.Bytes), $result.Pushed) -Level OK
+    if ($result.Skipped.Count -gt 0) {
+        foreach ($sk in $result.Skipped) { Write-Log ('    跳过：{0}' -f $sk) -Level WARN }
+    }
     return $result
 }

@@ -77,6 +77,7 @@ $script:HarvesterRoot = $ScriptRoot
 . (Join-Path $LibDir 'Collect-NetworkMore.ps1')
 . (Join-Path $LibDir 'Collect-Payload.ps1')
 . (Join-Path $LibDir 'Collect-Admin.ps1')
+. (Join-Path $LibDir 'Collect-Extra.ps1')
 . (Join-Path $LibDir 'Collect-Config.ps1')
 . (Join-Path $LibDir 'Upload.ps1')
 
@@ -179,6 +180,9 @@ $script:MaxConfigFiles = if ($Mode -eq 'full') { 3000 } else { 600 }
 # 机房机器上 VS/Adobe 这类目录动辄几 GB，必须有上限，否则 30 分钟窗口被吃光。
 $script:PayloadBudgetMB = if ($Mode -eq 'full') { 300 } else { 0 }
 $script:PayloadMaxPerPackageMB = 200
+# 分卷大小：8MB 是「断点粒度」和「往返开销」的平衡点。
+# 太小会产生大量小请求（每个 ~90ms 往返），太大丢了重传代价高。
+$script:PayloadChunkMB = if ($Mode -eq 'full') { 8 } else { 0 }
 
 # ---------------------------------------------------------------- 任务表
 
@@ -332,9 +336,28 @@ if ($Mode -eq 'full') {
         @{ Id='lmhosts';           File='lmhosts.txt';           Cat='网络追加'; Type='text'; Action={ Get-LmHostsText } },
         @{ Id='dhcp-config';       File='dhcp-config.txt';       Cat='网络追加'; Type='text'; Action={ Get-DhcpConfigText } },
 
+        # ---- 日常痕迹与运行环境 ----
+        @{ Id='shortcuts';         File='shortcuts.csv';         Cat='痕迹'; Type='csv';  Action={ Get-ShortcutRows } },
+        @{ Id='env-vars';          File='env-vars.csv';          Cat='痕迹'; Type='csv';  Action={ Get-EnvVarRows } },
+        @{ Id='recent-docs';       File='recent-docs.csv';       Cat='痕迹'; Type='csv';  Action={ Get-RecentDocRows } },
+        @{ Id='office-addins';     File='office-addins.csv';     Cat='痕迹'; Type='csv';  Action={ Get-OfficeAddinRows } },
+        @{ Id='browser-ext';       File='browser-extensions.csv'; Cat='痕迹'; Type='csv'; Action={ Get-BrowserExtensionRows } },
+
+        # ---- 运行环境与补丁 ----
+        @{ Id='hotfix';            File='hotfix.csv';            Cat='环境'; Type='csv';  Action={ Get-HotFixRows } },
+        @{ Id='dotnet';            File='dotnet.csv';            Cat='环境'; Type='csv';  Action={ Get-DotNetRows } },
+        @{ Id='vc-runtime';        File='vc-runtime.csv';        Cat='环境'; Type='csv';  Action={ Get-VcRuntimeRows } },
+        @{ Id='power-plan';        File='power-plan.txt';        Cat='环境'; Type='text'; Action={ Get-PowerPlanText } },
+
+        # ---- 服务与网络运行态 ----
+        @{ Id='service-signature'; File='service-signature.csv'; Cat='运行态'; Type='csv'; Action={ Get-ServiceSignatureRows } },
+        @{ Id='port-process';      File='port-process.csv';      Cat='运行态'; Type='csv'; Action={ Get-PortProcessRows } },
+        @{ Id='share-acl';         File='share-acl.csv';         Cat='运行态'; Type='csv'; Action={ Get-ShareAclRows } },
+        @{ Id='task-xml';          File='task-xml.txt';          Cat='运行态'; Type='text'; Action={ Get-ScheduledTaskXmlText } },
+
         # ---- 软件载荷：把软件本体打包带走（每个软件一个 zip）----
         @{ Id='software-payload';  File='payload';                Cat='软件载荷'; Type='filelist'
-           Action={ Get-SoftwarePayload -SessionDir $sessionDir -BudgetMB $script:PayloadBudgetMB -MaxPerPackageMB $script:PayloadMaxPerPackageMB } }
+           Action={ $null } }
     )
 
     # ---- 管理员专属：有权限就自动补上，没有就静默跳过 ----
@@ -633,15 +656,19 @@ foreach ($it in $items) {
                 }
             }
             'filelist' {
-                # Action 返回一组文件（软件包）。target 指向它所在的目录。
+                # 软件本体：边打包边上传，每 8MB 一卷，封卷即推。
+                # 上传和记账都在函数内部完成，这里只累加计数。
                 $target = Join-Path $sessionDir $it.File
-                $listFiles = @($data | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
-                if ($listFiles.Count -eq 0) {
-                    try { Initialize-Directory -Path $target | Out-Null } catch { }
-                    Write-Log ("    {0} 无内容（未生成软件包）" -f $it.File) -Level WARN
-                }
-                else {
-                    Write-Log ("    {0}：{1} 个包待送达" -f $it.File, $listFiles.Count)
+                Initialize-Directory -Path $target | Out-Null
+                $pr = Export-SoftwarePayloadStreaming -Dir $target `
+                        -Uploader $uploader -RemotePrefix $remotePrefix `
+                        -State $state -Machine $identity.computer -Session $stamp `
+                        -BudgetMB $script:PayloadBudgetMB -ChunkMB $script:PayloadChunkMB `
+                        -OnPushed { Save-State }
+                $pushedCount += [int]$pr.Pushed
+                $listFiles = @()
+                if ($pr.Packages -eq 0) {
+                    Write-Log ("    {0} 无内容（没有可打包的软件）" -f $it.File) -Level WARN
                 }
             }
         }
