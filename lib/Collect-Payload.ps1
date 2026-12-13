@@ -239,9 +239,11 @@ function Export-SoftwarePayloadStreaming {
         }
     }
 
-    # 管控软件优先，其次按占用大小
+    # 管控软件优先；其余按占用从小到大。
+    # 为什么不按大到小：一个大软件（Rtools 280MB、Visual Studio 几 GB）会把预算吃光，
+    # 而小软件信息密度更高（版本、组件、注册表痕迹都在），同样体积能覆盖几十个软件。
     $cand = @($cand | Sort-Object -Property @{ Expression = { $_.Priority }; Descending = $true },
-                                            @{ Expression = { $_.Size }; Descending = $true })
+                                            @{ Expression = { $_.Size }; Descending = $false })
 
     $chunkBytes = [long]$ChunkMB * 1MB
     $usedBytes = [long]0
@@ -255,6 +257,15 @@ function Export-SoftwarePayloadStreaming {
 
         $files = @(Get-PayloadFileList -Root $c.Location)
         if ($files.Count -eq 0) { continue }
+
+        # 单个软件最多占总预算一半，避免一个大目录把窗口吃干
+        $pkgTotal = [long]0
+        foreach ($pf in $files) { $pkgTotal += $pf.Length }
+        $maxPerPkgBytes = [long]($budgetBytes * 0.5)
+        if ($pkgTotal -gt $maxPerPkgBytes) {
+            $result.Skipped += ('{0}（{1}，超过单包上限 {2}）' -f $c.Name, (Format-Bytes $pkgTotal), (Format-Bytes $maxPerPkgBytes))
+            continue
+        }
 
         $pkgIndex++
         $baseNoExt = [System.IO.Path]::GetFileNameWithoutExtension(
