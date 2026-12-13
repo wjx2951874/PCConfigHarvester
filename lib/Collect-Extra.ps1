@@ -74,22 +74,6 @@ function Get-EnvVarRows {
     return $rows
 }
 
-function Get-HotFixRows {
-    $rows = @()
-    try {
-        foreach ($h in (Get-HotFix -ErrorAction Stop)) {
-            $rows += [PSCustomObject]@{
-                HotFixId    = $h.HotFixID
-                Description = $h.Description
-                InstalledOn = if ($h.InstalledOn) { $h.InstalledOn.ToString('s') } else { '' }
-                InstalledBy = $h.InstalledBy
-            }
-        }
-    }
-    catch { }
-    return $rows
-}
-
 function Get-DotNetRows {
     # .NET Framework 的真实版本只能看注册表 Release 号，不是 4.8 这种营销号
     $rows = @()
@@ -106,17 +90,29 @@ function Get-DotNetRows {
         try {
             $rel = Get-ItemProperty -LiteralPath $k -ErrorAction Stop
             $ver = '未知'
-            foreach ($r in ($map.Keys | Sort-Object -Descending)) {
-                if ([int]$rel.Release -ge $r) { $ver = $map[$r]; break }
+            $relNo = 0
+            if ($null -ne $rel.Release) {
+                try { $relNo = [int]$rel.Release } catch { }
+                foreach ($r in ($map.Keys | Sort-Object -Descending)) {
+                    if ($relNo -ge [int]$r) { $ver = $map[$r]; break }
+                }
             }
-            $rows += [PSCustomObject]@{ Component = (Split-Path $k -Leaf); Version = $ver; Release = $rel.Release; InstallPath = $rel.InstallPath }
+            $rows += [PSCustomObject]@{
+                Component   = (Split-Path $k -Leaf)
+                Version     = $ver
+                Release     = $relNo
+                InstallPath = [string]$rel.InstallPath
+            }
         }
         catch { }
     }
-    # PowerShell 运行时
-    foreach ($psv in @($PSVersionTable.PSVersion.ToString(), $PSVersionTable.CLRVersion.ToString())) {
-        $rows += [PSCustomObject]@{ Component = 'PowerShell/CLR'; Version = $psv; Release = ''; InstallPath = '' }
-    }
+    # PowerShell 运行时（CLRVersion 在部分版本下为 null，不能直接 ToString）
+    $psVer = ''
+    try { $psVer = [string]$PSVersionTable.PSVersion } catch { }
+    if ($psVer) { $rows += [PSCustomObject]@{ Component = 'PowerShell'; Version = $psVer; Release = ''; InstallPath = '' } }
+    $clrVer = ''
+    try { $clrVer = [string]$PSVersionTable.CLRVersion } catch { }
+    if ($clrVer) { $rows += [PSCustomObject]@{ Component = 'CLR'; Version = $clrVer; Release = ''; InstallPath = '' } }
     return $rows
 }
 
@@ -286,16 +282,6 @@ function Get-RecentDocRows {
         }
     }
     return $rows
-}
-
-function Get-PowerPlanText {
-    $exe = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\powercfg.exe' } else { 'powercfg.exe' }
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('==== powercfg /list ====')
-    [void]$sb.AppendLine((Invoke-CmdCapture -Exe $exe -Arguments @('/list')))
-    [void]$sb.AppendLine('==== 当前方案详情 ====')
-    [void]$sb.AppendLine((Invoke-CmdCapture -Exe $exe -Arguments @('/query')))
-    return $sb.ToString()
 }
 
 function Get-BrowserExtensionRows {

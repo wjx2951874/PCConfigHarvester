@@ -218,16 +218,24 @@ function Export-SoftwarePayloadStreaming {
 
     $cand = @()
     foreach ($e in $all) {
-        $loc = [string]$e.InstallLocation
+        # 注意字段名：Get-UninstallEntries 返回的是 Location / EstimatedSizeKB，
+        # 不是注册表里的 InstallLocation / EstimatedSize。写错会静默变成 0 个软件。
+        $loc = [string]$e.Location
         if ([string]::IsNullOrWhiteSpace($loc)) { continue }
         if (-not (Test-Path -LiteralPath $loc)) { continue }
         if (-not (Test-PayloadLocationAllowed -Path $loc)) { continue }
+
+        $sizeBytes = [long]0
+        if ($null -ne $e.EstimatedSizeKB) {
+            try { $sizeBytes = [long]$e.EstimatedSizeKB * 1KB } catch { }
+        }
+
         $cand += [PSCustomObject]@{
-            Name     = [string]$e.DisplayName
-            Version  = [string]$e.DisplayVersion
+            Name     = [string]$e.Name
+            Version  = [string]$e.Version
             Location = $loc
-            Priority = (Test-PayloadPriority -Text ($e.DisplayName + ' ' + $loc))
-            Size     = [long]$e.EstimatedSize
+            Priority = (Test-PayloadPriority -Text ($e.Name + ' ' + $loc))
+            Size     = $sizeBytes
         }
     }
 

@@ -338,16 +338,13 @@ if ($Mode -eq 'full') {
 
         # ---- 日常痕迹与运行环境 ----
         @{ Id='shortcuts';         File='shortcuts.csv';         Cat='痕迹'; Type='csv';  Action={ Get-ShortcutRows } },
-        @{ Id='env-vars';          File='env-vars.csv';          Cat='痕迹'; Type='csv';  Action={ Get-EnvVarRows } },
         @{ Id='recent-docs';       File='recent-docs.csv';       Cat='痕迹'; Type='csv';  Action={ Get-RecentDocRows } },
         @{ Id='office-addins';     File='office-addins.csv';     Cat='痕迹'; Type='csv';  Action={ Get-OfficeAddinRows } },
         @{ Id='browser-ext';       File='browser-extensions.csv'; Cat='痕迹'; Type='csv'; Action={ Get-BrowserExtensionRows } },
 
         # ---- 运行环境与补丁 ----
-        @{ Id='hotfix';            File='hotfix.csv';            Cat='环境'; Type='csv';  Action={ Get-HotFixRows } },
         @{ Id='dotnet';            File='dotnet.csv';            Cat='环境'; Type='csv';  Action={ Get-DotNetRows } },
         @{ Id='vc-runtime';        File='vc-runtime.csv';        Cat='环境'; Type='csv';  Action={ Get-VcRuntimeRows } },
-        @{ Id='power-plan';        File='power-plan.txt';        Cat='环境'; Type='text'; Action={ Get-PowerPlanText } },
 
         # ---- 服务与网络运行态 ----
         @{ Id='service-signature'; File='service-signature.csv'; Cat='运行态'; Type='csv'; Action={ Get-ServiceSignatureRows } },

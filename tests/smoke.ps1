@@ -280,10 +280,10 @@ Test-Case 'Admin: 安全策略文本可返回' {
     (Get-SecurityPolicyText) -is [string]
 }
 
-Test-Case 'Extra: 13 个函数全部可见' {
-    $names = @('Resolve-LnkTarget','Get-ShortcutRows','Get-EnvVarRows','Get-HotFixRows','Get-DotNetRows',
+Test-Case 'Extra: 12 个函数全部可见' {
+    $names = @('Resolve-LnkTarget','Get-ShortcutRows','Get-EnvVarRows','Get-DotNetRows',
                'Get-VcRuntimeRows','Get-ScheduledTaskXmlText','Get-ServiceSignatureRows','Get-PortProcessRows',
-               'Get-ShareAclRows','Get-OfficeAddinRows','Get-RecentDocRows','Get-PowerPlanText','Get-BrowserExtensionRows')
+               'Get-ShareAclRows','Get-OfficeAddinRows','Get-RecentDocRows','Get-BrowserExtensionRows')
     (@($names | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }).Count -eq 0)
 }
 Test-Case 'Extra: 环境变量能读到' {
