@@ -261,7 +261,10 @@ function Export-SoftwarePayloadStreaming {
         # 单个软件最多占总预算一半，避免一个大目录把窗口吃干
         $pkgTotal = [long]0
         foreach ($pf in $files) { $pkgTotal += $pf.Length }
+        # 优先级软件（紫域/希沃/VNC/冰点等）放宽到整个预算：
+        # 希沃 EasiAgent 这类动辄 200–300MB，被 150MB 上限挡掉就失去意义了。
         $maxPerPkgBytes = [long]($budgetBytes * 0.5)
+        if ($c.Priority) { $maxPerPkgBytes = $budgetBytes }
         if ($pkgTotal -gt $maxPerPkgBytes) {
             $result.Skipped += ('{0}（{1}，超过单包上限 {2}）' -f $c.Name, (Format-Bytes $pkgTotal), (Format-Bytes $maxPerPkgBytes))
             continue
