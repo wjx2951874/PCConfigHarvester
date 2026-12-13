@@ -519,6 +519,9 @@ if ($Upload) {
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $written = New-Object System.Collections.ArrayList
 $pushedCount = 0
+# 小文件批处理队列：攒够 16 个或循环结束就打包发走
+$pendingSmall = New-Object System.Collections.ArrayList
+$bundleSeq = 0
 
 # 续采开场：把上次「已经采到、但还没来得及送达」的文件先补推一遍。
 # 这些是上一次被杀时最值钱的残留，优先抢救。
@@ -552,6 +555,14 @@ if ($uploader -and $state.done.Count -gt 0) {
                     $backfill++
                 }
             }
+            continue
+        }
+
+        # 小文件进批量子，和本轮采集共用同一批请求
+        $bsz = 0
+        try { $bsz = (Get-Item -LiteralPath $p).Length } catch { }
+        if (($item.Type -in @('csv', 'text', 'json')) -and ($bsz -lt 512KB)) {
+            [void]$pendingSmall.Add([PSCustomObject]@{ File = $item.File; Path = $p })
             continue
         }
 
@@ -701,16 +712,37 @@ foreach ($it in $items) {
                 }
             }
             else {
-                $ok = Push-SingleFile -Uploader $uploader -LocalFile $target `
-                        -RemotePath ('{0}/{1}' -f $remotePrefix, $it.File) `
-                        -Machine $identity.computer -Session $stamp
-                if ($ok) {
-                    $pushedCount++
-                    if (@($state.uploaded) -notcontains $it.File) {
-                        $state.uploaded = @($state.uploaded) + $it.File
-                        Save-State
+                # 小文件先攒着，攒到 16 个打包一次发走；大文件直接单传
+                $sz = 0
+                try { $sz = (Get-Item -LiteralPath $target).Length } catch { }
+                $isSmall = ($it.Type -in @('csv', 'text', 'json')) -and ($sz -lt 512KB)
+
+                if ($isSmall) {
+                    [void]$pendingSmall.Add([PSCustomObject]@{ File = $it.File; Path = $target })
+                    if ($pendingSmall.Count -ge 16) {
+                        $bundleSeq++
+                        $sent = @(Send-SmallBundle -Items $pendingSmall -SessionDir $sessionDir `
+                                    -RemotePrefix $remotePrefix -Machine $identity.computer `
+                                    -Session $stamp -Uploader $uploader -Seq $bundleSeq)
+                        foreach ($sf in $sent) {
+                            if (@($state.uploaded) -notcontains $sf) { $state.uploaded = @($state.uploaded) + $sf }
+                        }
+                        if ($sent.Count -gt 0) { $pushedCount += $sent.Count; Save-State }
+                        $pendingSmall.Clear()
                     }
-                    Write-Log ('    ↑ 已送达 {0}' -f $it.File) -Level OK
+                }
+                else {
+                    $ok = Push-SingleFile -Uploader $uploader -LocalFile $target `
+                            -RemotePath ('{0}/{1}' -f $remotePrefix, $it.File) `
+                            -Machine $identity.computer -Session $stamp
+                    if ($ok) {
+                        $pushedCount++
+                        if (@($state.uploaded) -notcontains $it.File) {
+                            $state.uploaded = @($state.uploaded) + $it.File
+                            Save-State
+                        }
+                        Write-Log ('    ↑ 已送达 {0}' -f $it.File) -Level OK
+                    }
                 }
             }
         }
@@ -721,6 +753,19 @@ foreach ($it in $items) {
         Add-HarvestError -Stage $it.Id -Message $_.Exception.Message
         [void]$written.Add([PSCustomObject]@{ Id=$it.Id; File=$it.File; Cat=$it.Cat; Status='failed' })
     }
+}
+
+# 主循环结束：把还攒着的小文件发掉
+if ($uploader -and $pendingSmall.Count -gt 0) {
+    $bundleSeq++
+    $sent = @(Send-SmallBundle -Items $pendingSmall -SessionDir $sessionDir `
+                -RemotePrefix $remotePrefix -Machine $identity.computer `
+                -Session $stamp -Uploader $uploader -Seq $bundleSeq)
+    foreach ($sf in $sent) {
+        if (@($state.uploaded) -notcontains $sf) { $state.uploaded = @($state.uploaded) + $sf }
+    }
+    if ($sent.Count -gt 0) { $pushedCount += $sent.Count; Save-State }
+    $pendingSmall.Clear()
 }
 
 $sw.Stop()
