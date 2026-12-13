@@ -76,6 +76,7 @@ $script:HarvesterRoot = $ScriptRoot
 . (Join-Path $LibDir 'Collect-SystemDeep.ps1')
 . (Join-Path $LibDir 'Collect-NetworkMore.ps1')
 . (Join-Path $LibDir 'Collect-Payload.ps1')
+. (Join-Path $LibDir 'Collect-Admin.ps1')
 . (Join-Path $LibDir 'Collect-Config.ps1')
 . (Join-Path $LibDir 'Upload.ps1')
 
@@ -335,6 +336,26 @@ if ($Mode -eq 'full') {
         @{ Id='software-payload';  File='payload';                Cat='软件载荷'; Type='filelist'
            Action={ Get-SoftwarePayload -SessionDir $sessionDir -BudgetMB $script:PayloadBudgetMB -MaxPerPackageMB $script:PayloadMaxPerPackageMB } }
     )
+
+    # ---- 管理员专属：有权限就自动补上，没有就静默跳过 ----
+    # 这些项在非管理员下不是「返回空」而是直接抛拒绝访问，
+    # 所以按权限决定要不要放进列表，而不是放进去再失败。
+    $script:IsAdmin = Test-IsAdmin
+    if ($script:IsAdmin -and $Mode -eq 'full') {
+        $items += @(
+            @{ Id='security-events';   File='security-events.csv';   Cat='管理员'; Type='csv';  Action={ Get-SecurityEventRows } },
+            @{ Id='audit-policy';      File='audit-policy.txt';      Cat='管理员'; Type='text'; Action={ Get-AuditPolicyText } },
+            @{ Id='security-policy';   File='security-policy.txt';   Cat='管理员'; Type='text'; Action={ Get-SecurityPolicyText } },
+            @{ Id='process-detail';    File='process-detail.csv';    Cat='管理员'; Type='csv';  Action={ Get-ProcessDetailRows } },
+            @{ Id='driver-signature';  File='driver-signature.csv';  Cat='管理员'; Type='csv';  Action={ Get-DriverSignatureRows } },
+            @{ Id='logon-sessions';    File='logon-sessions.txt';    Cat='管理员'; Type='text'; Action={ Get-LogonSessionText } },
+            @{ Id='wmi-persistence';   File='wmi-persistence.csv';   Cat='管理员'; Type='csv';  Action={ Get-WmiPersistenceRows } }
+        )
+        Write-Log ("管理员权限：追加 {0} 项高权限采集" -f 7) -Level OK
+    }
+    else {
+        Write-Log '非管理员运行：跳过 7 项高权限采集（Security 日志、进程命令行、驱动签名等）' -Level WARN
+    }
 
 }
 

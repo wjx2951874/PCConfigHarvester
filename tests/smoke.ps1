@@ -48,6 +48,7 @@ function Test-Case {
 . (Join-Path $Root 'lib/Collect-SystemDeep.ps1')
 . (Join-Path $Root 'lib/Collect-NetworkMore.ps1')
 . (Join-Path $Root 'lib/Collect-Payload.ps1')
+. (Join-Path $Root 'lib/Collect-Admin.ps1')
 
 Write-Host ''
 Write-Host 'schoolwjs 采集器 · 冒烟测试' -ForegroundColor Cyan
@@ -262,6 +263,20 @@ Test-Case 'Payload: 文件名消毒去掉冒号' {
 }
 Test-Case 'Payload: 文件名带序号' {
     (Get-SafeZipName -Name 'x' -Version '' -Index 7) -like '007_*'
+}
+
+Test-Case 'Admin: 7 个函数全部可见' {
+    $names = @('Get-SecurityEventRows','Get-AuditPolicyText','Get-SecurityPolicyText',
+               'Get-ProcessDetailRows','Get-DriverSignatureRows','Get-LogonSessionText',
+               'Get-WmiPersistenceRows')
+    (@($names | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }).Count -eq 0)
+}
+Test-Case 'Admin: 无权限时安全日志返回数组不抛错' {
+    $r = @(Get-SecurityEventRows -MaxEvents 5)
+    ($r.Count -ge 0)
+}
+Test-Case 'Admin: 安全策略文本可返回' {
+    (Get-SecurityPolicyText) -is [string]
 }
 
 Write-Host ''
